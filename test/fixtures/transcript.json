@@ -1,0 +1,12 @@
+{
+  "clientJoinAlice": {"t":"join","v":1,"room":"Movies","name":"alice","password":"pw","clientId":"11111111-1111-4111-8111-111111111111"},
+  "serverWelcomeCreated": {"t":"welcome","you":"alice","created":true,"members":["alice"],"log":[{"id":1,"ts":1733400002000,"kind":"join","from":"alice"}]},
+  "serverWelcomeCollision": {"t":"welcome","you":"alice_2","created":false,"members":["alice","alice_2"],"log":[{"id":1,"ts":1733400002000,"kind":"join","from":"alice"},{"id":2,"ts":1733400004000,"kind":"join","from":"alice_2"}]},
+  "clientMsg": {"t":"msg","body":"anyone seen the new trailer?"},
+  "serverEventMsg": {"t":"event","id":3,"ts":1733400006000,"kind":"msg","from":"alice","body":"anyone seen the new trailer?"},
+  "serverEventJoin": {"t":"event","id":2,"ts":1733400004000,"kind":"join","from":"alice_2"},
+  "serverEventLeave": {"t":"event","id":5,"ts":1733400009000,"kind":"leave","from":"alice"},
+  "serverPing": {"t":"ping"},
+  "serverErrorBadPassword": {"t":"error","code":"bad_password"},
+  "serverErrorRateLimited": {"t":"error","code":"rate_limited"}
+}

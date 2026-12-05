@@ -1,0 +1,19 @@
+<RCC>
+  <qresource prefix="/assets">
+    <file>openchat-connected.svg</file>
+    <file>openchat-connecting.svg</file>
+    <file>openchat-disconnected.svg</file>
+    <file>chevron-up-dark.svg</file>
+    <file>chevron-down-dark.svg</file>
+    <file>chevron-up-light.svg</file>
+    <file>chevron-down-light.svg</file>
+    <file>check-dark.svg</file>
+    <file>check-light.svg</file>
+    <file>badge-chat-dark.svg</file>
+    <file>badge-chat-light.svg</file>
+    <file>icon-moon.svg</file>
+    <file>icon-sun.svg</file>
+    <file>icon-eye.svg</file>
+    <file>icon-doc.svg</file>
+  </qresource>
+</RCC>
