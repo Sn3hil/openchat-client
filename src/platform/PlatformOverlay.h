@@ -15,6 +15,8 @@ struct OverlayLayout {
   int marginY = 0;
   int widthPercent = 100;
   int heightPercent = 40;
+
+  bool operator==(const OverlayLayout &) const = default;
 };
 
 class PlatformOverlay {
@@ -34,5 +36,6 @@ public:
 
 std::unique_ptr<PlatformOverlay> createNoopOverlay();
 std::unique_ptr<PlatformOverlay> createPlatformOverlay();
+void configureHeadlessApplication();
 
 } // namespace openchat

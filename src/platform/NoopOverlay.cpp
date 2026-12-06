@@ -1,9 +1,11 @@
 #include "PlatformOverlay.h"
 
+#include <QCursor>
 #include <QGuiApplication>
 #include <QRegion>
 #include <QScreen>
 #include <QWidget>
+#include <QWindow>
 #include <algorithm>
 
 namespace openchat {
@@ -13,6 +15,7 @@ public:
   void configure(QWidget *w, const OverlayLayout &layout) override {
     w->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
     w->setAttribute(Qt::WA_TranslucentBackground, true);
+    w->setAttribute(Qt::WA_X11DoNotAcceptFocus, true);
     applyGeometry(w, layout);
   }
 
@@ -23,14 +26,23 @@ public:
     }
     applyGeometry(w, layout);
     w->show();
+    applyGeometry(w, layout);
   }
 
   void setInteractive(QWidget *w, bool interactive) override {
-    if (interactive) w->clearMask();
-    else w->setMask(QRegion());
+    if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+      if (interactive) w->clearMask();
+      else w->setMask(QRegion());
+      return;
+    }
+    w->setAttribute(Qt::WA_TransparentForMouseEvents, !interactive);
+    if (QWindow *wh = w->windowHandle()) {
+      wh->setFlag(Qt::WindowTransparentForInput, !interactive);
+    }
   }
 
   void setKeyboardFocus(QWidget *w, bool wantFocus) override {
+    w->setAttribute(Qt::WA_X11DoNotAcceptFocus, !wantFocus);
     if (wantFocus) {
       w->raise();
       w->activateWindow();
@@ -39,7 +51,13 @@ public:
 
 private:
   static void applyGeometry(QWidget *w, const OverlayLayout &layout) {
-    QScreen *scr = QGuiApplication::primaryScreen();
+    QScreen *scr = QGuiApplication::screenAt(QCursor::pos());
+    if (!scr && w->windowHandle()) {
+      scr = w->windowHandle()->screen();
+    }
+    if (!scr) {
+      scr = QGuiApplication::primaryScreen();
+    }
     const QRect avail = scr ? scr->geometry() : QRect(0, 0, 1920, 1080);
     const int targetW = (layout.widthPercent >= 100 && layout.marginX > 0)
         ? std::max(100, avail.width() - 2 * layout.marginX)
@@ -67,6 +85,10 @@ std::unique_ptr<PlatformOverlay> createNoopOverlay() {
 std::unique_ptr<PlatformOverlay> createPlatformOverlay() {
   return createNoopOverlay();
 }
+#endif
+
+#if !defined(Q_OS_MACOS)
+void configureHeadlessApplication() {}
 #endif
 
 } // namespace openchat

@@ -3,6 +3,7 @@
 #include "core/SessionModel.h"
 #include "ipc/IpcBridge.h"
 #include "net/ChatClient.h"
+#include "platform/PlatformOverlay.h"
 #include "ui/OverlayWindow.h"
 #include "ui/SettingsDialog.h"
 #include "ui/TrayController.h"
@@ -12,6 +13,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QFileInfo>
 #include <QLoggingCategory>
 #include <QProcess>
 #include <QStyleFactory>
@@ -140,13 +142,28 @@ int main(int argc, char *argv[]) {
   const bool explicitHeadless = parser.isSet(QStringLiteral("headless"));
 
   if (!explicitHeadless && !explicitSettings) {
-    // Default launch: if daemon is already running, show it; otherwise open Settings.
-    if (openchat::IpcBridge::sendCommand(ipcName, QStringLiteral("show"))) {
+    // Default launch: if daemon is already running, stay hidden and exit without stealing focus.
+    if (openchat::IpcBridge::sendCommand(ipcName, QStringLiteral("ping"))) {
       return 0;
     }
   }
 
-  if (explicitSettings || !explicitHeadless) {
+  bool needSettings = explicitSettings;
+  if (!explicitSettings && !explicitHeadless) {
+    if (!QFileInfo::exists(configPath)) {
+      needSettings = true;
+    } else {
+      auto existing = openchat::loadConfigFile(configPath, false);
+      if (!existing.ok) {
+        needSettings = true;
+      } else {
+        applyCliOverrides(existing.config, parser);
+        needSettings = openchat::validateConfig(existing.config, true).has_value();
+      }
+    }
+  }
+
+  if (needSettings) {
     if (auto *fusion = QStyleFactory::create(QStringLiteral("Fusion"))) {
       QApplication::setStyle(fusion);
     }
@@ -170,8 +187,25 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
+#if defined(OPENCHAT_HAS_LAYERSHELL) && (QT_VERSION < QT_VERSION_CHECK(6, 5, 0))
+  if (!explicitHeadless) {
+    // On Qt < 6.5, re-launch with --headless so LayerShellQt::Shell::useLayerShell() runs pre-QApplication.
+    QProcess proc;
+    proc.setProgram(QCoreApplication::applicationFilePath());
+    QStringList args = QCoreApplication::arguments().mid(1);
+    args.prepend(QStringLiteral("--headless"));
+    proc.setArguments(args);
+    proc.setStandardInputFile(QProcess::nullDevice());
+    proc.setStandardOutputFile(QProcess::nullDevice());
+    proc.setStandardErrorFile(QProcess::nullDevice());
+    proc.startDetached();
+    return 0;
+  }
+#endif
+
   // Headless overlay daemon mode
   app.setQuitOnLastWindowClosed(false);
+  openchat::configureHeadlessApplication();
 
   if (parser.isSet(QStringLiteral("debug")) || parser.isSet(QStringLiteral("log-file"))) {
     const QString logPath = parser.isSet(QStringLiteral("log-file"))
@@ -206,7 +240,6 @@ int main(int argc, char *argv[]) {
 
   openchat::IpcBridge ipc;
   if (!ipc.listen(ipcName)) {
-    openchat::IpcBridge::sendCommand(ipcName, QStringLiteral("show"));
     return 0;
   }
 
@@ -216,7 +249,7 @@ int main(int argc, char *argv[]) {
   openchat::TrayController tray(configPath);
 
   QObject::connect(&client, &openchat::ChatClient::welcomeReceived, &model,
-                   [&model, &cfg, &overlay](const openchat::WelcomeFrame &w) {
+                   [&model, &cfg](const openchat::WelcomeFrame &w) {
                      openchat::logMsg(QStringLiteral("msg"),
                                       QStringLiteral("WELCOME room=%1 you=%2 created=%3 members=%4 log=%5")
                                           .arg(cfg.room, w.you)
@@ -224,7 +257,6 @@ int main(int argc, char *argv[]) {
                                           .arg(w.members.size())
                                           .arg(w.log.size()));
                      model.applyWelcome(cfg.room, w, QDateTime::currentMSecsSinceEpoch());
-                     overlay.onIncomingEvent();
                    });
   QObject::connect(&client, &openchat::ChatClient::eventReceived, &model,
                    [&model, &overlay](const openchat::ChatEvent &ev) {

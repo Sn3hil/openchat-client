@@ -22,23 +22,28 @@ public:
         .visible = (mode_ != OverlayMode::Hidden),
         .interactive = (mode_ != OverlayMode::Hidden),
         .wantsKeyboard = (mode_ == OverlayMode::Composing),
-        .runFadeTimer = (mode_ == OverlayMode::Peeking && !hovering_),
+        .runFadeTimer = (mode_ != OverlayMode::Hidden && !hovering_),
     };
   }
 
   void onIncomingEvent() {
     suppressHoverUntilExit_ = false;
-    if (mode_ == OverlayMode::Hidden) mode_ = OverlayMode::Peeking;
+    if (mode_ == OverlayMode::Hidden) mode_ = OverlayMode::Composing;
   }
 
   void onToggleHotkey() {
     suppressHoverUntilExit_ = false;
-    mode_ = (mode_ == OverlayMode::Composing) ? OverlayMode::Hidden : OverlayMode::Composing;
+    if (mode_ == OverlayMode::Composing) {
+      mode_ = OverlayMode::Hidden;
+      hovering_ = false;
+    } else {
+      mode_ = OverlayMode::Composing;
+    }
   }
 
   void onShowCommand() {
     suppressHoverUntilExit_ = false;
-    if (mode_ == OverlayMode::Hidden) mode_ = OverlayMode::Peeking;
+    mode_ = OverlayMode::Composing;
   }
 
   void onFocusInputClicked() {
@@ -48,8 +53,9 @@ public:
 
   void onEscape() {
     if (mode_ == OverlayMode::Hidden) return;
-    mode_ = OverlayMode::Hidden;
     if (hovering_) suppressHoverUntilExit_ = true;
+    hovering_ = false;
+    mode_ = OverlayMode::Hidden;
   }
 
   void onHoverChanged(bool inside) {
@@ -58,7 +64,10 @@ public:
   }
 
   void onFadeTimerExpired() {
-    if (mode_ == OverlayMode::Peeking && !hovering_) mode_ = OverlayMode::Hidden;
+    if (mode_ != OverlayMode::Hidden && !hovering_) {
+      mode_ = OverlayMode::Hidden;
+      hovering_ = false;
+    }
   }
 
   void onMessageSent(bool unfocusOnSend) {

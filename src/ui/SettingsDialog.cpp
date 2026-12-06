@@ -1,8 +1,13 @@
 #include "SettingsDialog.h"
 
+#include "OverlayWindow.h"
+#include "core/SessionModel.h"
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QColor>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QDateTime>
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QFrame>
@@ -10,8 +15,10 @@
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QIcon>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -22,6 +29,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSlider>
 #include <QSpinBox>
 #include <QStyle>
@@ -304,9 +312,11 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   serverUrlEdit_->setFixedHeight(42);
 
   roomEdit_ = new QLineEdit(initialCfg.room, connCard);
+  roomEdit_->setObjectName(QStringLiteral("roomEdit"));
   roomEdit_->setFixedHeight(42);
 
   nameEdit_ = new QLineEdit(initialCfg.name, connCard);
+  nameEdit_->setObjectName(QStringLiteral("nameEdit"));
   nameEdit_->setFixedHeight(42);
 
   passwordBox_ = new QFrame(connCard);
@@ -352,6 +362,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   uiGrid->setColumnStretch(1, 1);
 
   cornerCombo_ = new QComboBox(uiCard);
+  cornerCombo_->setObjectName(QStringLiteral("cornerCombo"));
   cornerCombo_->addItem(QStringLiteral("Top Left"), QStringLiteral("top-left"));
   cornerCombo_->addItem(QStringLiteral("Top Right"), QStringLiteral("top-right"));
   cornerCombo_->addItem(QStringLiteral("Bottom Left"), QStringLiteral("bottom-left"));
@@ -385,6 +396,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   hkLay->addWidget(keyBadge);
 
   marginXSpin_ = new QSpinBox(uiCard);
+  marginXSpin_->setObjectName(QStringLiteral("marginXSpin"));
   marginXSpin_->setFont(uiMonoFont(10));
   marginXSpin_->setRange(0, 500);
   marginXSpin_->setSuffix(QStringLiteral(" px"));
@@ -392,6 +404,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   marginXSpin_->setFixedHeight(42);
 
   marginYSpin_ = new QSpinBox(uiCard);
+  marginYSpin_->setObjectName(QStringLiteral("marginYSpin"));
   marginYSpin_->setFont(uiMonoFont(10));
   marginYSpin_->setRange(0, 500);
   marginYSpin_->setSuffix(QStringLiteral(" px"));
@@ -399,6 +412,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   marginYSpin_->setFixedHeight(42);
 
   widthSpin_ = new QSpinBox(uiCard);
+  widthSpin_->setObjectName(QStringLiteral("widthSpin"));
   widthSpin_->setFont(uiMonoFont(10));
   widthSpin_->setRange(20, 100);
   widthSpin_->setSuffix(QStringLiteral(" %"));
@@ -406,6 +420,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   widthSpin_->setFixedHeight(42);
 
   heightSpin_ = new QSpinBox(uiCard);
+  heightSpin_->setObjectName(QStringLiteral("heightSpin"));
   heightSpin_->setFont(uiMonoFont(10));
   heightSpin_->setRange(10, 80);
   heightSpin_->setSuffix(QStringLiteral(" %"));
@@ -423,10 +438,42 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   auto *sliderLay = new QHBoxLayout(sliderBox);
   sliderLay->setContentsMargins(14, 0, 14, 0);
   opacitySlider_ = new QSlider(Qt::Horizontal, sliderBox);
+  opacitySlider_->setObjectName(QStringLiteral("opacitySlider"));
   opacitySlider_->setRange(0, 100);
   opacitySlider_->setValue(initOpacityPct);
   opacitySlider_->setCursor(Qt::PointingHandCursor);
   sliderLay->addWidget(opacitySlider_);
+
+  bgColorBox_ = new QFrame(uiCard);
+  bgColorBox_->setObjectName(QStringLiteral("CompositeField"));
+  bgColorBox_->setProperty("focused", false);
+  bgColorBox_->setFixedHeight(42);
+  auto *bgColorLay = new QHBoxLayout(bgColorBox_);
+  bgColorLay->setContentsMargins(10, 0, 6, 0);
+  bgColorLay->setSpacing(8);
+
+  bgColorSwatchBtn_ = new QPushButton(bgColorBox_);
+  bgColorSwatchBtn_->setFixedSize(22, 22);
+  bgColorSwatchBtn_->setAutoDefault(false);
+  bgColorSwatchBtn_->setCursor(Qt::PointingHandCursor);
+  bgColorSwatchBtn_->setToolTip(QStringLiteral("Choose overlay background color"));
+
+  bgColorEdit_ = new QLineEdit(initialCfg.bgColor, bgColorBox_);
+  bgColorEdit_->setObjectName(QStringLiteral("bgColorEdit"));
+  bgColorEdit_->setFont(uiMonoFont(10));
+  bgColorEdit_->setMaxLength(7);
+  bgColorEdit_->setPlaceholderText(QStringLiteral("#0c0f16"));
+  bgColorEdit_->installEventFilter(this);
+
+  bgColorPickBtn_ = new QPushButton(QStringLiteral("Pick"), bgColorBox_);
+  bgColorPickBtn_->setObjectName(QStringLiteral("InlineShowBtn"));
+  bgColorPickBtn_->setAutoDefault(false);
+  bgColorPickBtn_->setCursor(Qt::PointingHandCursor);
+  bgColorPickBtn_->setFixedHeight(30);
+
+  bgColorLay->addWidget(bgColorSwatchBtn_);
+  bgColorLay->addWidget(bgColorEdit_, 1);
+  bgColorLay->addWidget(bgColorPickBtn_);
 
   fadeSpin_ = new QSpinBox(uiCard);
   fadeSpin_->setFont(uiMonoFont(10));
@@ -437,6 +484,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   fadeSpin_->setFixedHeight(42);
 
   fontSpin_ = new QSpinBox(uiCard);
+  fontSpin_->setObjectName(QStringLiteral("fontSpin"));
   fontSpin_->setFont(uiMonoFont(10));
   fontSpin_->setRange(8, 32);
   fontSpin_->setSuffix(QStringLiteral(" pt"));
@@ -488,10 +536,11 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   uiGrid->addWidget(makeField(QStringLiteral("Width"), widthSpin_, uiCard), 2, 0);
   uiGrid->addWidget(makeField(QStringLiteral("Height"), heightSpin_, uiCard), 2, 1);
   uiGrid->addWidget(makeField(QStringLiteral("Background Opacity"), sliderBox, uiCard, opacityValueLabel_), 3, 0);
-  uiGrid->addWidget(makeField(QStringLiteral("Auto-fade Delay"), fadeSpin_, uiCard), 3, 1);
-  uiGrid->addWidget(makeField(QStringLiteral("Font Size"), fontSpin_, uiCard), 4, 0);
-  uiGrid->addWidget(makeField(QStringLiteral("Local History Cap"), maxMsgSpin_, uiCard), 4, 1);
-  uiGrid->addWidget(toggleCard_, 5, 0, 1, 2);
+  uiGrid->addWidget(makeField(QStringLiteral("Background Color"), bgColorBox_, uiCard), 3, 1);
+  uiGrid->addWidget(makeField(QStringLiteral("Auto-fade Delay"), fadeSpin_, uiCard), 4, 0);
+  uiGrid->addWidget(makeField(QStringLiteral("Font Size"), fontSpin_, uiCard), 4, 1);
+  uiGrid->addWidget(makeField(QStringLiteral("Local History Cap"), maxMsgSpin_, uiCard), 5, 0, 1, 2);
+  uiGrid->addWidget(toggleCard_, 6, 0, 1, 2);
 
   uiCardLay->addLayout(uiGrid);
   bodyLayout->addWidget(uiCard);
@@ -527,9 +576,25 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   pathLabel_->setObjectName(QStringLiteral("pathLabel"));
   pathLabel_->setFont(uiMonoFont(9));
   pathLabel_->setTextFormat(Qt::PlainText);
+  pathLabel_->setMinimumWidth(0);
   pathLabel_->setToolTip(configPath_);
-  const QString elidedPath = QFontMetrics(pathLabel_->font()).elidedText(configPath_, Qt::ElideMiddle, 350);
+  const QString elidedPath = QFontMetrics(pathLabel_->font()).elidedText(configPath_, Qt::ElideMiddle, 220);
   pathLabel_->setText(elidedPath);
+
+  previewBtn_ = new QPushButton(QStringLiteral("Preview"), footerBar);
+  previewBtn_->setObjectName(QStringLiteral("PreviewToggleBtn"));
+  previewBtn_->setIcon(QIcon(QStringLiteral(":/assets/icon-eye.svg")));
+  previewBtn_->setIconSize(QSize(14, 14));
+  previewBtn_->setCheckable(true);
+  previewBtn_->setChecked(true);
+  previewBtn_->setAutoDefault(false);
+  previewBtn_->setCursor(Qt::PointingHandCursor);
+  previewBtn_->setFixedHeight(40);
+  const QKeySequence previewShortcut(Qt::CTRL | Qt::Key_P);
+  previewBtn_->setShortcut(previewShortcut);
+  previewBtn_->setToolTip(
+      QStringLiteral("Toggle live on-screen overlay preview (%1)")
+          .arg(previewShortcut.toString(QKeySequence::NativeText)));
 
   auto *cancelBtn = new QPushButton(QStringLiteral("Cancel"), footerBar);
   cancelBtn->setObjectName(QStringLiteral("CancelButton"));
@@ -545,6 +610,7 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
 
   footerLay->addWidget(docIcon);
   footerLay->addWidget(pathLabel_, 1);
+  footerLay->addWidget(previewBtn_);
   footerLay->addWidget(cancelBtn);
   footerLay->addWidget(joinButton_);
   containerLayout->addWidget(footerBar);
@@ -561,12 +627,20 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   setTabOrder(marginYSpin_, widthSpin_);
   setTabOrder(widthSpin_, heightSpin_);
   setTabOrder(heightSpin_, opacitySlider_);
-  setTabOrder(opacitySlider_, fadeSpin_);
+  setTabOrder(opacitySlider_, bgColorEdit_);
+  setTabOrder(bgColorEdit_, bgColorPickBtn_);
+  setTabOrder(bgColorPickBtn_, fadeSpin_);
   setTabOrder(fadeSpin_, fontSpin_);
   setTabOrder(fontSpin_, maxMsgSpin_);
   setTabOrder(maxMsgSpin_, unfocusCheck_);
-  setTabOrder(unfocusCheck_, cancelBtn);
+  setTabOrder(unfocusCheck_, previewBtn_);
+  setTabOrder(previewBtn_, cancelBtn);
   setTabOrder(cancelBtn, joinButton_);
+
+  previewBaseTsMs_ = QDateTime::currentMSecsSinceEpoch();
+  previewModel_ = std::make_unique<SessionModel>(initialCfg.maxLocalMessages);
+  populatePreviewModel(initialCfg);
+  previewOverlay_ = std::make_unique<OverlayWindow>(previewModel_.get(), nullptr, initialCfg, nullptr, true);
 
   connect(darkBtn_, &QPushButton::clicked, this, [this]() { applyTheme(true); });
   connect(lightBtn_, &QPushButton::clicked, this, [this]() { applyTheme(false); });
@@ -576,24 +650,86 @@ SettingsDialog::SettingsDialog(const Config &initialCfg, const QString &configPa
   });
   connect(opacitySlider_, &QSlider::valueChanged, this, [this](int v) {
     opacityValueLabel_->setText(QString::number(v / 100.0, 'f', 2));
+    updatePreview();
   });
   connect(serverUrlEdit_, &QLineEdit::textChanged, this, &SettingsDialog::validateInputs);
   connect(roomEdit_, &QLineEdit::textChanged, this, &SettingsDialog::validateInputs);
   connect(passwordEdit_, &QLineEdit::textChanged, this, &SettingsDialog::validateInputs);
+  connect(bgColorEdit_, &QLineEdit::textChanged, this, [this]() {
+    updateColorSwatch();
+    validateInputs();
+    updatePreview();
+  });
+  connect(bgColorSwatchBtn_, &QPushButton::clicked, this, &SettingsDialog::onPickBgColor);
+  connect(bgColorPickBtn_, &QPushButton::clicked, this, &SettingsDialog::onPickBgColor);
+
+  connect(roomEdit_, &QLineEdit::textChanged, this, &SettingsDialog::updatePreview);
+  connect(nameEdit_, &QLineEdit::textChanged, this, &SettingsDialog::updatePreview);
+  connect(hotkeyEdit_, &QLineEdit::textChanged, this, &SettingsDialog::updatePreview);
+  connect(cornerCombo_, &QComboBox::currentIndexChanged, this, &SettingsDialog::updatePreview);
+  connect(marginXSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(marginYSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(widthSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(heightSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(fadeSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(fontSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(maxMsgSpin_, &QSpinBox::valueChanged, this, &SettingsDialog::updatePreview);
+  connect(unfocusCheck_, &QCheckBox::toggled, this, &SettingsDialog::updatePreview);
+  connect(previewBtn_, &QPushButton::toggled, this, &SettingsDialog::onPreviewToggled);
+
   connect(joinButton_, &QPushButton::clicked, this, &SettingsDialog::onSaveAndJoin);
   connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
 
+  updateColorSwatch();
   applyTheme(darkMode_);
   validateInputs();
 }
 
+SettingsDialog::~SettingsDialog() {
+  if (previewOverlay_) {
+    previewOverlay_->setPreviewVisible(false);
+  }
+}
+
+void SettingsDialog::done(int r) {
+  if (previewOverlay_) {
+    previewOverlay_->setPreviewVisible(false);
+  }
+  QDialog::done(r);
+}
+
+void SettingsDialog::showEvent(QShowEvent *event) {
+  QDialog::showEvent(event);
+  syncPreviewVisibility();
+}
+
+void SettingsDialog::hideEvent(QHideEvent *event) {
+  if (previewOverlay_) {
+    previewOverlay_->setPreviewVisible(false);
+  }
+  QDialog::hideEvent(event);
+}
+
 bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
-  if (watched == headerBar_ && event->type() == QEvent::MouseButtonPress) {
-    auto *me = static_cast<QMouseEvent *>(event);
-    if (me->button() == Qt::LeftButton) {
-      if (QWindow *wh = windowHandle()) {
-        wh->startSystemMove();
+  if (watched == headerBar_) {
+    if (event->type() == QEvent::MouseButtonPress) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      if (me->button() == Qt::LeftButton) {
+        QWindow *wh = windowHandle();
+        if (!wh || !wh->startSystemMove()) {
+          draggingWindow_ = true;
+          dragOffset_ = me->globalPosition().toPoint() - frameGeometry().topLeft();
+        }
+        return true;
       }
+    } else if (event->type() == QEvent::MouseMove && draggingWindow_) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      if (me->buttons() & Qt::LeftButton) {
+        move(me->globalPosition().toPoint() - dragOffset_);
+        return true;
+      }
+    } else if (event->type() == QEvent::MouseButtonRelease && draggingWindow_) {
+      draggingWindow_ = false;
       return true;
     }
   } else if (watched == toggleCard_ && event->type() == QEvent::MouseButtonRelease) {
@@ -613,6 +749,12 @@ bool SettingsDialog::eventFilter(QObject *watched, QEvent *event) {
       hotkeyBox_->setProperty("focused", event->type() == QEvent::FocusIn);
       hotkeyBox_->style()->unpolish(hotkeyBox_);
       hotkeyBox_->style()->polish(hotkeyBox_);
+    }
+  } else if (watched == bgColorEdit_ && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
+    if (bgColorBox_) {
+      bgColorBox_->setProperty("focused", event->type() == QEvent::FocusIn);
+      bgColorBox_->style()->unpolish(bgColorBox_);
+      bgColorBox_->style()->polish(bgColorBox_);
     }
   }
   return QDialog::eventFilter(watched, event);
@@ -805,7 +947,7 @@ void SettingsDialog::applyTheme(bool dark) {
     QFrame#CompositeField[focused="true"] {
       border: 1.5px solid %7;
     }
-    QLineEdit#InnerLineEdit {
+    QLineEdit#InnerLineEdit, QLineEdit#bgColorEdit {
       background: transparent;
       border: none;
       padding: 0px;
@@ -937,6 +1079,25 @@ void SettingsDialog::applyTheme(bool dark) {
       color: %10;
       font-size: 12px;
     }
+    QPushButton#PreviewToggleBtn {
+      background-color: %18;
+      color: %9;
+      border: 1px solid %6;
+      border-radius: 10px;
+      padding: 0px 14px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    QPushButton#PreviewToggleBtn:hover {
+      background-color: %19;
+      color: %8;
+    }
+    QPushButton#PreviewToggleBtn:checked {
+      background-color: %13;
+      color: %8;
+      border: 1px solid %7;
+      font-weight: 600;
+    }
     QPushButton#CancelButton {
       background-color: %18;
       color: %9;
@@ -1013,6 +1174,11 @@ Config SettingsDialog::currentConfig() const {
   cfg.heightPercent = heightSpin_->value();
   cfg.fadeTimeoutMs = fadeSpin_->value();
   cfg.bgOpacity = opacitySlider_->value() / 100.0;
+  const QString rawColor = bgColorEdit_->text().trimmed();
+  const QColor parsedColor(rawColor);
+  cfg.bgColor = (rawColor.startsWith(QLatin1Char('#')) && parsedColor.isValid())
+      ? parsedColor.name(QColor::HexRgb)
+      : rawColor;
   cfg.fontSizePt = fontSpin_->value();
   cfg.unfocusOnSend = unfocusCheck_->isChecked();
   cfg.maxLocalMessages = maxMsgSpin_->value();
@@ -1045,6 +1211,95 @@ void SettingsDialog::onSaveAndJoin() {
     return;
   }
   accept();
+}
+
+void SettingsDialog::populatePreviewModel(const Config &cfg) {
+  if (!previewModel_) return;
+  const QString room = cfg.room.trimmed().isEmpty() ? QStringLiteral("room") : cfg.room.trimmed();
+  const QString you = cfg.name.trimmed().isEmpty() ? QStringLiteral("user") : cfg.name.trimmed();
+  if (room == lastPreviewRoom_ && you == lastPreviewName_ && previewModel_->rowCount() > 0) {
+    return;
+  }
+  lastPreviewRoom_ = room;
+  lastPreviewName_ = you;
+
+  const QString peer1 = (you == QLatin1String("alex")) ? QStringLiteral("kai") : QStringLiteral("alex");
+  const QString peer2 = (you == QLatin1String("mira")) ? QStringLiteral("sam") : QStringLiteral("mira");
+
+  WelcomeFrame w;
+  w.you = you;
+  w.created = false;
+  w.members = {peer1, peer2, you};
+  w.log = {
+      {1, previewBaseTsMs_ - 180'000, QStringLiteral("join"), peer2, {}},
+      {2, previewBaseTsMs_ - 120'000, QStringLiteral("msg"), peer1,
+       QStringLiteral("hey everyone, starting in a minute?")},
+      {3, previewBaseTsMs_ - 75'000, QStringLiteral("msg"), peer2,
+       QStringLiteral("yep! overlay stays right on top without interrupting what you're doing")},
+      {4, previewBaseTsMs_ - 25'000, QStringLiteral("msg"), you,
+       QStringLiteral("nice, previewing my overlay settings right now")},
+  };
+  previewModel_->setMaxMessages(cfg.maxLocalMessages);
+  previewModel_->applyWelcome(room, w, previewBaseTsMs_);
+}
+
+void SettingsDialog::updatePreview() {
+  const Config cfg = currentConfig();
+  if (previewModel_) {
+    previewModel_->setMaxMessages(cfg.maxLocalMessages);
+    populatePreviewModel(cfg);
+  }
+  if (previewOverlay_) {
+    previewOverlay_->applyConfig(cfg);
+  }
+}
+
+void SettingsDialog::onPreviewToggled(bool enabled) {
+  previewEnabled_ = enabled;
+  syncPreviewVisibility();
+}
+
+void SettingsDialog::syncPreviewVisibility() {
+  if (!previewOverlay_) return;
+  const bool shouldShow = previewEnabled_ && isVisible();
+  if (shouldShow) {
+    updatePreview();
+  }
+  previewOverlay_->setPreviewVisible(shouldShow);
+}
+
+void SettingsDialog::onPickBgColor() {
+  const QString prevText = bgColorEdit_->text();
+  const QColor current(prevText.trimmed());
+  const QColor initial = current.isValid() ? current : QColor(12, 15, 22);
+
+  QColorDialog dlg(initial, this);
+  dlg.setWindowTitle(QStringLiteral("Overlay Background Color"));
+  dlg.setOption(QColorDialog::DontUseNativeDialog, true);
+  connect(&dlg, &QColorDialog::currentColorChanged, this, [this](const QColor &c) {
+    if (c.isValid()) {
+      bgColorEdit_->setText(c.name(QColor::HexRgb));
+    }
+  });
+  if (dlg.exec() == QDialog::Accepted && dlg.selectedColor().isValid()) {
+    bgColorEdit_->setText(dlg.selectedColor().name(QColor::HexRgb));
+  } else {
+    bgColorEdit_->setText(prevText);
+  }
+}
+
+void SettingsDialog::updateColorSwatch() {
+  if (!bgColorSwatchBtn_ || !bgColorEdit_) return;
+  const QString raw = bgColorEdit_->text().trimmed();
+  QColor c(raw);
+  if (!raw.startsWith(QLatin1Char('#')) || !c.isValid()) {
+    c = QColor(12, 15, 22);
+  }
+  const QString border = (c.lightness() > 160) ? QStringLiteral("rgba(0,0,0,70)")
+                                               : QStringLiteral("rgba(255,255,255,60)");
+  bgColorSwatchBtn_->setStyleSheet(
+      QStringLiteral("QPushButton { background-color: %1; border: 1px solid %2; border-radius: 6px; padding: 0px; }")
+          .arg(c.name(QColor::HexRgb), border));
 }
 
 } // namespace openchat
