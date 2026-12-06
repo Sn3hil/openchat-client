@@ -6,7 +6,7 @@ Cross-platform (**Linux Wayland/X11** and **macOS**) translucent chat overlay cl
 
 - **Configurable translucent overlay** (`100% × 40%` top-left default; configurable corner, margins, size, opacity, background color, and font size) anchored on the active monitor.
 - **Focused on demand & auto-fade**:
-  - Launches quietly into the system tray / menu bar once configured (`Settings` only opens automatically when no valid config exists, or via **Edit Config...** / `--settings`).
+  - Launches quietly into the system tray / menu bar with `--headless` (overlay stays hidden until toggled or a new message arrives); running without `--headless` opens the Settings dialog.
   - Appears with keyboard focus on incoming messages or when toggled (`Ctrl+Shift+Return` default on macOS, or `openchat --toggle` on Linux), and auto-fades after 7 s (configurable) of inactivity.
   - Moving the cursor into the overlay (`Enter`) pauses auto-fade until the cursor leaves (`Leave`); typing or scrolling refreshes the timer; `Escape` dismisses immediately.
   - Scrollable message history with a hidden scrollbar.

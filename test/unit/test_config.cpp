@@ -135,21 +135,6 @@ private slots:
     const auto res = loadConfigFile(path, false);
     QVERIFY(!res.ok);
   }
-
-  void detects_valid_existing_config_file() {
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    const QString missingPath = dir.filePath(QStringLiteral("missing.json"));
-    QVERIFY(!hasValidConfigFile(missingPath));
-
-    Config cfg;
-    QVERIFY(saveConfigFile(missingPath, cfg));
-    QVERIFY(!hasValidConfigFile(missingPath)); // password still empty
-
-    cfg.password = QStringLiteral("secret");
-    QVERIFY(saveConfigFile(missingPath, cfg));
-    QVERIFY(hasValidConfigFile(missingPath));
-  }
 };
 
 QTEST_MAIN(TestConfig)

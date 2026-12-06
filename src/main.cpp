@@ -13,7 +13,6 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QFileInfo>
 #include <QLoggingCategory>
 #include <QProcess>
 #include <QStyleFactory>
@@ -148,22 +147,7 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  bool needSettings = explicitSettings;
-  if (!explicitSettings && !explicitHeadless) {
-    if (!QFileInfo::exists(configPath)) {
-      needSettings = true;
-    } else {
-      auto existing = openchat::loadConfigFile(configPath, false);
-      if (!existing.ok) {
-        needSettings = true;
-      } else {
-        applyCliOverrides(existing.config, parser);
-        needSettings = openchat::validateConfig(existing.config, true).has_value();
-      }
-    }
-  }
-
-  if (needSettings) {
+  if (explicitSettings || !explicitHeadless) {
     if (auto *fusion = QStyleFactory::create(QStringLiteral("Fusion"))) {
       QApplication::setStyle(fusion);
     }
@@ -186,22 +170,6 @@ int main(int argc, char *argv[]) {
     }
     return 0;
   }
-
-#if defined(OPENCHAT_HAS_LAYERSHELL) && (QT_VERSION < QT_VERSION_CHECK(6, 5, 0))
-  if (!explicitHeadless) {
-    // On Qt < 6.5, re-launch with --headless so LayerShellQt::Shell::useLayerShell() runs pre-QApplication.
-    QProcess proc;
-    proc.setProgram(QCoreApplication::applicationFilePath());
-    QStringList args = QCoreApplication::arguments().mid(1);
-    args.prepend(QStringLiteral("--headless"));
-    proc.setArguments(args);
-    proc.setStandardInputFile(QProcess::nullDevice());
-    proc.setStandardOutputFile(QProcess::nullDevice());
-    proc.setStandardErrorFile(QProcess::nullDevice());
-    proc.startDetached();
-    return 0;
-  }
-#endif
 
   // Headless overlay daemon mode
   app.setQuitOnLastWindowClosed(false);
