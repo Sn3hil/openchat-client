@@ -37,7 +37,6 @@ struct ConfigResult {
 };
 
 QString defaultConfigPath();
-bool hasValidConfigFile(const QString &path);
 ConfigResult loadConfigFile(const QString &path, bool requirePassword = false);
 bool saveConfigFile(const QString &path, const Config &cfg, QString *errOut = nullptr);
 std::optional<QString> validateConfig(const Config &cfg, bool requirePassword);

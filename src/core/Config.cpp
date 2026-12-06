@@ -52,10 +52,6 @@ QString defaultConfigPath() {
   return QDir(dir).filePath(QStringLiteral("config.json"));
 }
 
-bool hasValidConfigFile(const QString &path) {
-  return QFileInfo::exists(path) && loadConfigFile(path, true).ok;
-}
-
 std::optional<QString> validateConfig(const Config &cfg, bool requirePassword) {
   const QUrl url(cfg.serverUrl.trimmed());
   if (!url.isValid() ||
