@@ -2,6 +2,7 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QCursor>
 #include <QIcon>
 #include <QMenu>
 #include <QProcess>
@@ -31,10 +32,12 @@ TrayController::TrayController(const QString &configPath, QObject *parent)
   updateStatus(ChatClient::Status::Disconnected, {});
 }
 
+TrayController::~TrayController() {
+  delete menu_;
+}
+
 void TrayController::show() {
-  if (QSystemTrayIcon::isSystemTrayAvailable()) {
-    tray_.show();
-  }
+  tray_.show();
 }
 
 void TrayController::updateStatus(ChatClient::Status status, const QString &detail) {
@@ -75,9 +78,14 @@ void TrayController::showNotification(const QString &title, const QString &messa
 }
 
 void TrayController::onActivated(QSystemTrayIcon::ActivationReason reason) {
-  if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
-    emit toggleRequested();
+#ifdef Q_OS_MACOS
+  // macOS NSStatusItem natively opens the attached context menu on click.
+  Q_UNUSED(reason);
+#else
+  if ((reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) && menu_) {
+    menu_->popup(QCursor::pos());
   }
+#endif
 }
 
 void TrayController::onEditConfig() {

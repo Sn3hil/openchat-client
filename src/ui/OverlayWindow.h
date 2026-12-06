@@ -3,6 +3,7 @@
 #include "core/Config.h"
 #include "core/OverlayState.h"
 #include "platform/PlatformOverlay.h"
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QWidget>
 #include <memory>
@@ -24,11 +25,16 @@ public:
   OverlayWindow(SessionModel *model,
                 ChatClient *client,
                 const Config &cfg,
-                QWidget *parent = nullptr);
+                QWidget *parent = nullptr,
+                bool previewMode = false);
   ~OverlayWindow() override;
 
   void applyConfig(const Config &cfg);
   bool registerHotkey();
+  void setPreviewVisible(bool visible);
+  bool isPreviewVisible() const { return previewMode_ && previewVisible_; }
+  const Config &config() const { return cfg_; }
+  bool isFadeTimerActive() const { return fadeTimer_.isActive(); }
 
   void onIncomingEvent();
   void onToggle();
@@ -44,7 +50,6 @@ protected:
 private slots:
   void onReturnPressed();
   void onFadeTimeout();
-  void onStatusChanged();
   void onSoftError(const QString &message);
   void onFatalError(const QString &message);
 
@@ -53,6 +58,7 @@ private:
   void syncPlatformState(bool restartFade = false, bool forceReposition = false);
   void showNotice(const QString &text);
   void scrollToBottomDeferred();
+  void refreshFadeTimer();
 
   SessionModel *model_ = nullptr;
   ChatClient *client_ = nullptr;
@@ -63,10 +69,9 @@ private:
   QListView *listView_ = nullptr;
   MessageDelegate *delegate_ = nullptr;
   QLabel *noticeLabel_ = nullptr;
+  QWidget *inputBar_ = nullptr;
   OutlinedLabel *promptLabel_ = nullptr;
   QLineEdit *inputEdit_ = nullptr;
-  QWidget *bottomSpacer_ = nullptr;
-  OutlinedLabel *statusLabel_ = nullptr;
 
   QTimer fadeTimer_;
   QTimer noticeTimer_;
@@ -75,6 +80,10 @@ private:
   bool lastInteractive_ = false;
   bool lastWantsKeyboard_ = false;
   bool pendingEscapeHide_ = false;
+  bool previewMode_ = false;
+  bool previewVisible_ = false;
+  bool ignoreHoverUntilLeave_ = false;
+  QElapsedTimer showTimer_;
 };
 
 } // namespace openchat

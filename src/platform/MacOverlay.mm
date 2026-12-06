@@ -1,5 +1,6 @@
 #include "MacOverlay.h"
 
+#include "core/Log.h"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #include <QGuiApplication>
@@ -7,6 +8,7 @@
 #include <QWidget>
 #include <QtMath>
 #include <algorithm>
+#include <unistd.h>
 
 namespace openchat {
 
@@ -63,6 +65,34 @@ bool toCarbonCombo(const QString &seqStr, UInt32 &keyCode, UInt32 &mods) {
     keyCode = kVK_Tab;
     return true;
   }
+  if (keyToken == QLatin1String("escape") || keyToken == QLatin1String("esc")) {
+    keyCode = kVK_Escape;
+    return true;
+  }
+  if (keyToken == QLatin1String("backspace")) {
+    keyCode = kVK_Delete;
+    return true;
+  }
+  if (keyToken == QLatin1String("delete") || keyToken == QLatin1String("del")) {
+    keyCode = kVK_ForwardDelete;
+    return true;
+  }
+  if (keyToken == QLatin1String("up")) {
+    keyCode = kVK_UpArrow;
+    return true;
+  }
+  if (keyToken == QLatin1String("down")) {
+    keyCode = kVK_DownArrow;
+    return true;
+  }
+  if (keyToken == QLatin1String("left")) {
+    keyCode = kVK_LeftArrow;
+    return true;
+  }
+  if (keyToken == QLatin1String("right")) {
+    keyCode = kVK_RightArrow;
+    return true;
+  }
   if (keyToken.size() == 1) {
     const QChar ch = keyToken[0];
     if (ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) {
@@ -117,12 +147,17 @@ NSPanel *panelFor(QWidget *w) {
   return [win isKindOfClass:[NSPanel class]] ? static_cast<NSPanel *>(win) : nil;
 }
 
-void applyPanelAttributes(NSPanel *p) {
+void applyPanelAttributes(NSPanel *p, bool wantFocus) {
   if (!p) return;
-  p.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+  if (wantFocus) {
+    p.styleMask &= ~NSWindowStyleMaskNonactivatingPanel;
+    p.becomesKeyOnlyIfNeeded = NO;
+  } else {
+    p.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+    p.becomesKeyOnlyIfNeeded = YES;
+  }
   p.floatingPanel = YES;
   p.hidesOnDeactivate = NO;
-  p.becomesKeyOnlyIfNeeded = YES;
   p.opaque = NO;
   p.backgroundColor = [NSColor clearColor];
   p.hasShadow = NO;
@@ -134,14 +169,19 @@ void applyPanelAttributes(NSPanel *p) {
 }
 
 NSScreen *focusedScreen() {
-  if (NSScreen *main = [NSScreen mainScreen]) {
-    return main;
+  if ([NSApp isActive]) {
+    if (NSWindow *kw = [NSApp keyWindow]; kw && kw.screen) {
+      return kw.screen;
+    }
   }
   const NSPoint mouse = [NSEvent mouseLocation];
   for (NSScreen *scr in [NSScreen screens]) {
     if (NSPointInRect(mouse, scr.frame)) {
       return scr;
     }
+  }
+  if (NSScreen *main = [NSScreen mainScreen]) {
+    return main;
   }
   return [[NSScreen screens] firstObject];
 }
@@ -176,7 +216,7 @@ public:
       w->resize(qRound(target.size.width), qRound(target.size.height));
     }
     if (NSPanel *p = panelFor(w)) {
-      applyPanelAttributes(p);
+      applyPanelAttributes(p, false);
       p.ignoresMouseEvents = YES;
     }
   }
@@ -184,24 +224,33 @@ public:
   void setVisibleAndPosition(QWidget *w, bool visible, const OverlayLayout &layout) override {
     NSPanel *p = panelFor(w);
     if (!visible) {
+      wantsFocus_ = false;
       if (p) {
         p.ignoresMouseEvents = YES;
+        applyPanelAttributes(p, false);
         [p orderOut:nil];
       }
       w->hide();
+      restorePrevFrontApp();
       return;
     }
+    capturePrevFrontApp();
     NSScreen *screen = focusedScreen();
     NSRect target = NSZeroRect;
     if (screen) {
       target = frameForLayout(screen.frame, layout);
       w->setFixedSize(qRound(target.size.width), qRound(target.size.height));
+      if (p) [p setFrame:target display:NO];
     }
     w->show();
     if (p) {
-      applyPanelAttributes(p);
+      applyPanelAttributes(p, wantsFocus_);
       if (screen) [p setFrame:target display:YES];
-      [p orderFrontRegardless];
+      if (wantsFocus_) {
+        [p makeKeyAndOrderFront:nil];
+      } else {
+        [p orderFrontRegardless];
+      }
     }
   }
 
@@ -210,28 +259,55 @@ public:
   }
 
   void setKeyboardFocus(QWidget *w, bool wantFocus) override {
+    wantsFocus_ = wantFocus;
     NSPanel *p = panelFor(w);
-    if (!p) return;
-    applyPanelAttributes(p);
+    if (!p) {
+      if (!wantFocus) restorePrevFrontApp();
+      return;
+    }
     if (wantFocus) {
-      [p makeKeyAndOrderFront:nil]; // non-activating key focus (never switches Spaces)
-    } else if ([p isKeyWindow]) {
-      [p orderOut:nil];
-      [p orderFrontRegardless];
+      capturePrevFrontApp();
+      applyPanelAttributes(p, true);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+      [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+      [p makeKeyAndOrderFront:nil];
+    } else {
+      applyPanelAttributes(p, false);
+      if (w->isVisible()) {
+        if ([p isKeyWindow]) {
+          [p orderOut:nil];
+        }
+        [p orderFrontRegardless];
+      }
+      restorePrevFrontApp();
     }
   }
 
   bool registerGlobalHotkey(const QString &seq, std::function<void()> onTrigger) override {
     unregisterGlobalHotkey();
     UInt32 keyCode = 0, mods = 0;
-    if (!toCarbonCombo(seq, keyCode, mods)) return false;
+    if (!toCarbonCombo(seq, keyCode, mods)) {
+      logMsg(QStringLiteral("macos"),
+             QStringLiteral("unsupported global hotkey sequence: %1").arg(seq));
+      return false;
+    }
     gHotkeyCb = std::move(onTrigger);
     if (!gHandlerRef) {
       EventTypeSpec spec{kEventClassKeyboard, kEventHotKeyPressed};
       InstallApplicationEventHandler(NewEventHandlerUPP(onCarbonHotKey), 1, &spec, nullptr, &gHandlerRef);
     }
     EventHotKeyID hkID{'OCHT', 1};
-    return RegisterEventHotKey(keyCode, mods, hkID, GetApplicationEventTarget(), 0, &gHotKeyRef) == noErr;
+    const OSStatus st = RegisterEventHotKey(keyCode, mods, hkID, GetApplicationEventTarget(), 0, &gHotKeyRef);
+    if (st != noErr) {
+      logMsg(QStringLiteral("macos"),
+             QStringLiteral("RegisterEventHotKey(%1) failed with OSStatus %2").arg(seq).arg(st));
+      gHotkeyCb = nullptr;
+      gHotKeyRef = nullptr;
+      return false;
+    }
+    return true;
   }
 
   void unregisterGlobalHotkey() override {
@@ -241,6 +317,31 @@ public:
     }
     gHotkeyCb = nullptr;
   }
+
+private:
+  void capturePrevFrontApp() {
+    if ([NSApp isActive]) return;
+    NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+    if (front && front.processIdentifier > 0 && front.processIdentifier != getpid()) {
+      prevFrontPid_ = front.processIdentifier;
+    }
+  }
+
+  void restorePrevFrontApp() {
+    const pid_t pid = prevFrontPid_;
+    prevFrontPid_ = 0;
+    if (pid <= 0 || ![NSApp isActive]) return;
+    NSRunningApplication *prev = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (prev && !prev.terminated) {
+      if (@available(macOS 14.0, *)) {
+        [NSApp yieldActivationToApplication:prev];
+      }
+      [prev activateWithOptions:0];
+    }
+  }
+
+  bool wantsFocus_ = false;
+  pid_t prevFrontPid_ = 0;
 };
 
 std::unique_ptr<PlatformOverlay> createMacOverlay() {
@@ -252,6 +353,13 @@ std::unique_ptr<PlatformOverlay> createPlatformOverlay() {
     return createNoopOverlay();
   }
   return createMacOverlay();
+}
+
+void configureHeadlessApplication() {
+  if (QGuiApplication::platformName() == QLatin1String("offscreen")) {
+    return;
+  }
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
 
 } // namespace openchat

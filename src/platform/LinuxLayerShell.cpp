@@ -81,6 +81,9 @@ public:
     w->createWinId();
     focusHelper_ = std::make_unique<FocusReleaseHelper>(w);
     if (QWindow *wh = w->windowHandle()) {
+      if (auto *ls = LayerShellQt::Window::get(wh)) {
+        ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+      }
       QObject::connect(wh, &QWindow::screenChanged, w, [this, w](QScreen *) {
         if (w->isVisible()) {
           applyLayerProps(w, lastLayout_);
@@ -139,6 +142,9 @@ public:
       focusHelper_->hide();
     }
     ls->setKeyboardInteractivity(target);
+    if (wantFocus) {
+      w->activateWindow();
+    }
 
     // Keep the visible overlay mapped (zero flicker) while briefly pulsing a 1x1 transparent
     // helper surface so Hyprland runs CLayerSurface::unmap() -> refocus() on the underlying app.

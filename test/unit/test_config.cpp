@@ -28,6 +28,7 @@ private slots:
     cfg.heightPercent = 35;
     cfg.fadeTimeoutMs = 5000;
     cfg.bgOpacity = 0.70;
+    cfg.bgColor = QStringLiteral("#1a2B3c");
     cfg.fontSizePt = 14;
     cfg.unfocusOnSend = false;
     cfg.maxLocalMessages = 250;
@@ -50,6 +51,7 @@ private slots:
     QCOMPARE(res.config.heightPercent, 35);
     QCOMPARE(res.config.fadeTimeoutMs, 5000);
     QCOMPARE(res.config.bgOpacity, 0.70);
+    QCOMPARE(res.config.bgColor, QStringLiteral("#1a2b3c"));
     QCOMPARE(res.config.fontSizePt, 14);
     QCOMPARE(res.config.unfocusOnSend, false);
     QCOMPARE(res.config.maxLocalMessages, 250);
@@ -111,6 +113,14 @@ private slots:
     Config badTheme = cfg;
     badTheme.theme = QStringLiteral("amoled-purple");
     QVERIFY(validateConfig(badTheme, true).has_value());
+
+    Config badColor = cfg;
+    badColor.bgColor = QStringLiteral("red");
+    QVERIFY(validateConfig(badColor, true).has_value());
+
+    Config shortColor = cfg;
+    shortColor.bgColor = QStringLiteral("#abc");
+    QVERIFY(!validateConfig(shortColor, true).has_value());
   }
 
   void rejects_corrupt_json_file() {
@@ -124,6 +134,21 @@ private slots:
 
     const auto res = loadConfigFile(path, false);
     QVERIFY(!res.ok);
+  }
+
+  void detects_valid_existing_config_file() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString missingPath = dir.filePath(QStringLiteral("missing.json"));
+    QVERIFY(!hasValidConfigFile(missingPath));
+
+    Config cfg;
+    QVERIFY(saveConfigFile(missingPath, cfg));
+    QVERIFY(!hasValidConfigFile(missingPath)); // password still empty
+
+    cfg.password = QStringLiteral("secret");
+    QVERIFY(saveConfigFile(missingPath, cfg));
+    QVERIFY(hasValidConfigFile(missingPath));
   }
 };
 

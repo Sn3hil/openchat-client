@@ -1,17 +1,18 @@
 # OpenChat Client
 
-Cross-platform (**Linux Hyprland/Wayland** and **macOS**) top-left translucent chat overlay client written in **Qt 6 C++20**.
+Cross-platform (**Linux Wayland/X11** and **macOS**) translucent chat overlay client written in **Qt 6 C++20**.
 
 ## Features
 
-- **Top-left translucent overlay** (`100% × 40%` default, configurable) anchored on the currently focused monitor.
-- **Click-through when hidden; interactive/scrollable when visible**:
-  - Appears on incoming messages and auto-fades after 7 s (configurable).
-  - Hovering pauses the fade timer; `Escape` dismisses immediately with a hover latch until the cursor leaves.
-  - Global hotkey (`Ctrl+Shift+Return` default on macOS, or `openchat --toggle` bound in Hyprland) opens compose mode.
-- **Syncplay-style Settings GUI & headless daemon**:
-  - Edit connection & overlay settings (`config.json`, stored with `0600` permissions).
-  - Run `--headless --config <path>` with a system tray / menu bar status icon.
+- **Configurable translucent overlay** (`100% × 40%` top-left default; configurable corner, margins, size, opacity, background color, and font size) anchored on the active monitor.
+- **Focused on demand & auto-fade**:
+  - Launches quietly into the system tray / menu bar once configured (`Settings` only opens automatically when no valid config exists, or via **Edit Config...** / `--settings`).
+  - Appears with keyboard focus on incoming messages or when toggled (`Ctrl+Shift+Return` default on macOS, or `openchat --toggle` on Linux), and auto-fades after 7 s (configurable) of inactivity.
+  - Moving the cursor into the overlay (`Enter`) pauses auto-fade until the cursor leaves (`Leave`); typing or scrolling refreshes the timer; `Escape` dismisses immediately.
+  - Scrollable message history with a hidden scrollbar.
+- **Settings GUI with live on-screen preview**:
+  - Edit connection & overlay settings (`config.json`, stored with `0600` permissions) while previewing changes directly on the monitor.
+  - Run `--headless --config <path>` with a system tray / menu bar menu (`Toggle Overlay`, `Edit Config...`, `Reconnect`, `Quit`).
 - **Strict plain-text rendering**: remote usernames and message bodies are never parsed as HTML/rich text.
 
 ## Build & Test
@@ -38,6 +39,24 @@ cmake --build build
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
+### Ubuntu / Debian / Fedora (Wayland & X11)
+
+`LayerShellQt` is optional (`CMake` uses it automatically when installed for Wayland `wlr-layer-shell` compositors and falls back to the desktop/X11 overlay otherwise).
+
+```sh
+# Debian / Ubuntu:
+sudo apt install cmake ninja-build g++ qt6-base-dev qt6-websockets-dev qt6-wayland libqt6svg6 qt6-tools-dev
+# Optional for Wayland layer-shell compositors (Sway, Hyprland, KDE): liblayershellqtinterface-dev
+
+# Fedora:
+sudo dnf install cmake ninja-build gcc-c++ qt6-qtbase-devel qt6-qtwebsockets-devel qt6-qtwayland qt6-qtsvg
+# Optional for Wayland layer-shell compositors: layer-shell-qt-devel
+
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+```
+
 ### macOS
 
 ```sh
@@ -47,9 +66,9 @@ cmake --build build
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
-## Hyprland Configuration
+## Linux Desktop / WM Configuration
 
-Add to `~/.config/hypr/hyprland.conf`:
+Bind `openchat --toggle` in your compositor or desktop shortcut settings (e.g. Hyprland `~/.config/hypr/hyprland.conf`):
 
 ```ini
 exec-once = openchat --headless --config ~/.config/openchat/config.json

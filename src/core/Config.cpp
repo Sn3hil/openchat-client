@@ -6,10 +6,27 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUrl>
 
 namespace openchat {
+
+namespace {
+std::optional<QString> normalizeHexColor(const QString &raw) {
+  const QString s = raw.trimmed();
+  static const QRegularExpression kHex6(QStringLiteral("^#[0-9a-fA-F]{6}$"));
+  if (kHex6.match(s).hasMatch()) {
+    return s.toLower();
+  }
+  static const QRegularExpression kHex3(QStringLiteral("^#[0-9a-fA-F]{3}$"));
+  if (kHex3.match(s).hasMatch()) {
+    const QString low = s.toLower();
+    return QStringLiteral("#%1%1%2%2%3%3").arg(low[1]).arg(low[2]).arg(low[3]);
+  }
+  return std::nullopt;
+}
+} // namespace
 
 QString cornerToString(OverlayCorner corner) {
   switch (corner) {
@@ -33,6 +50,10 @@ std::optional<OverlayCorner> parseOverlayCorner(const QString &str) {
 QString defaultConfigPath() {
   const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
   return QDir(dir).filePath(QStringLiteral("config.json"));
+}
+
+bool hasValidConfigFile(const QString &path) {
+  return QFileInfo::exists(path) && loadConfigFile(path, true).ok;
 }
 
 std::optional<QString> validateConfig(const Config &cfg, bool requirePassword) {
@@ -75,6 +96,9 @@ std::optional<QString> validateConfig(const Config &cfg, bool requirePassword) {
   }
   if (cfg.bgOpacity < 0.0 || cfg.bgOpacity > 1.0) {
     return QStringLiteral("bgOpacity must be in 0.00..1.00");
+  }
+  if (!normalizeHexColor(cfg.bgColor)) {
+    return QStringLiteral("bgColor must be a #RRGGBB hex color");
   }
   if (cfg.fontSizePt < 8 || cfg.fontSizePt > 32) {
     return QStringLiteral("fontSizePt must be in 8..32");
@@ -142,6 +166,10 @@ ConfigResult loadConfigFile(const QString &path, bool requirePassword) {
   if (o.contains(QStringLiteral("bgOpacity"))) {
     cfg.bgOpacity = o.value(QStringLiteral("bgOpacity")).toDouble(cfg.bgOpacity);
   }
+  if (o.contains(QStringLiteral("bgColor")) && o.value(QStringLiteral("bgColor")).isString()) {
+    const QString raw = o.value(QStringLiteral("bgColor")).toString();
+    cfg.bgColor = normalizeHexColor(raw).value_or(raw.trimmed());
+  }
   if (o.contains(QStringLiteral("fontSizePt"))) {
     cfg.fontSizePt = o.value(QStringLiteral("fontSizePt")).toInt(cfg.fontSizePt);
   }
@@ -183,6 +211,7 @@ bool saveConfigFile(const QString &path, const Config &cfg, QString *errOut) {
       {QStringLiteral("heightPercent"), cfg.heightPercent},
       {QStringLiteral("fadeTimeoutMs"), cfg.fadeTimeoutMs},
       {QStringLiteral("bgOpacity"), cfg.bgOpacity},
+      {QStringLiteral("bgColor"), cfg.bgColor},
       {QStringLiteral("fontSizePt"), cfg.fontSizePt},
       {QStringLiteral("unfocusOnSend"), cfg.unfocusOnSend},
       {QStringLiteral("maxLocalMessages"), cfg.maxLocalMessages},

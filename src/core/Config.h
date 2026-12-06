@@ -24,6 +24,7 @@ struct Config {
   int heightPercent = 40;
   int fadeTimeoutMs = 7000;
   double bgOpacity = 0.55;
+  QString bgColor = QStringLiteral("#0c0f16");
   int fontSizePt = 12;
   bool unfocusOnSend = true;
   int maxLocalMessages = 500;
@@ -36,6 +37,7 @@ struct ConfigResult {
 };
 
 QString defaultConfigPath();
+bool hasValidConfigFile(const QString &path);
 ConfigResult loadConfigFile(const QString &path, bool requirePassword = false);
 bool saveConfigFile(const QString &path, const Config &cfg, QString *errOut = nullptr);
 std::optional<QString> validateConfig(const Config &cfg, bool requirePassword);

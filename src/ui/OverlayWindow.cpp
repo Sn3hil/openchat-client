@@ -5,16 +5,15 @@
 #include "core/SessionModel.h"
 #include "net/ChatClient.h"
 #include <QCursor>
-#include <QEnterEvent>
 #include <QFontMetrics>
 #include <QGraphicsDropShadowEffect>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QMetaObject>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QPen>
 #include <QScreen>
@@ -113,12 +112,14 @@ const char *modeName(OverlayMode m) {
 OverlayWindow::OverlayWindow(SessionModel *model,
                              ChatClient *client,
                              const Config &cfg,
-                             QWidget *parent)
+                             QWidget *parent,
+                             bool previewMode)
     : QWidget(parent),
       model_(model),
       client_(client),
       cfg_(cfg),
-      platform_(createPlatformOverlay()) {
+      platform_(createPlatformOverlay()),
+      previewMode_(previewMode) {
   setAttribute(Qt::WA_TranslucentBackground, true);
   setAttribute(Qt::WA_ShowWithoutActivating, true);
   setMouseTracking(true);
@@ -134,16 +135,14 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   listView_->setWordWrap(true);
   listView_->setResizeMode(QListView::Adjust);
   listView_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  listView_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   listView_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   listView_->setSelectionMode(QAbstractItemView::NoSelection);
   listView_->setFocusPolicy(Qt::NoFocus);
   listView_->setFrameShape(QFrame::NoFrame);
   listView_->viewport()->setAutoFillBackground(false);
   listView_->setStyleSheet(QStringLiteral(
-      "QListView { background: transparent; border: none; outline: none; }"
-      "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px 0; }"
-      "QScrollBar::handle:vertical { background: rgba(148, 163, 184, 120); border-radius: 3px; min-height: 20px; }"
-      "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"));
+      "QListView { background: transparent; border: none; outline: none; }"));
   root->addWidget(listView_, 1);
 
   noticeLabel_ = new QLabel(this);
@@ -153,43 +152,31 @@ OverlayWindow::OverlayWindow(SessionModel *model,
       "color: #FCA5A5; background: rgba(127, 29, 29, 180); padding: 3px 8px; border-radius: 4px; font-size: 11px;"));
   root->addWidget(noticeLabel_);
 
-  auto *bottomBar = new QHBoxLayout();
+  inputBar_ = new QWidget(this);
+  inputBar_->setAttribute(Qt::WA_TranslucentBackground, true);
+  inputBar_->setVisible(false);
+
+  auto *bottomBar = new QHBoxLayout(inputBar_);
   bottomBar->setContentsMargins(12, 0, 12, 0);
   bottomBar->setSpacing(6);
 
-  promptLabel_ = new OutlinedLabel(this);
+  promptLabel_ = new OutlinedLabel(inputBar_);
   promptLabel_->setText(QStringLiteral(">"));
   promptLabel_->setBold(true);
   promptLabel_->setColor(QColor(0x38, 0xBD, 0xF8));
-  promptLabel_->setVisible(false);
 
-  inputEdit_ = new QLineEdit(this);
+  inputEdit_ = new QLineEdit(inputBar_);
   inputEdit_->setFrame(false);
   inputEdit_->setMaxLength(kMaxBodyCodePoints * 2); // UTF-16 safety cap; UCS-4 check enforced on send
-  inputEdit_->setVisible(false);
   auto *inputShadow = new QGraphicsDropShadowEffect(inputEdit_);
   inputShadow->setBlurRadius(4.0);
   inputShadow->setOffset(0.0, 1.0);
   inputShadow->setColor(QColor(0, 0, 0, 240));
   inputEdit_->setGraphicsEffect(inputShadow);
 
-  bottomSpacer_ = new QWidget(this);
-  bottomSpacer_->setAttribute(Qt::WA_TranslucentBackground, true);
-  bottomSpacer_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-  bottomSpacer_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  bottomSpacer_->setFixedHeight(1);
-
-  statusLabel_ = new OutlinedLabel(this);
-  QFont statusFont = statusLabel_->font();
-  statusFont.setPointSize(10);
-  statusLabel_->setFont(statusFont);
-  statusLabel_->setColor(QColor(0xCB, 0xD5, 0xE1));
-
   bottomBar->addWidget(promptLabel_);
   bottomBar->addWidget(inputEdit_, 1);
-  bottomBar->addWidget(bottomSpacer_, 1);
-  bottomBar->addWidget(statusLabel_, 0, Qt::AlignRight | Qt::AlignVCenter);
-  root->addLayout(bottomBar);
+  root->addWidget(inputBar_);
 
   // Install hover/key event filters across interactive children
   setObjectName(QStringLiteral("OverlayWindow"));
@@ -213,6 +200,7 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   connect(&fadeTimer_, &QTimer::timeout, this, &OverlayWindow::onFadeTimeout);
   connect(&noticeTimer_, &QTimer::timeout, noticeLabel_, &QWidget::hide);
   connect(inputEdit_, &QLineEdit::returnPressed, this, &OverlayWindow::onReturnPressed);
+  connect(inputEdit_, &QLineEdit::textEdited, this, [this]() { refreshFadeTimer(); });
 
   connect(model_, &QAbstractItemModel::rowsAboutToBeInserted, this, [this]() {
     auto *bar = listView_->verticalScrollBar();
@@ -220,20 +208,18 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   });
   connect(model_, &QAbstractItemModel::rowsInserted, this, [this]() {
     if (wasAtBottom_) scrollToBottomDeferred();
-    onStatusChanged();
   });
   connect(model_, &QAbstractItemModel::modelReset, this, [this]() {
     scrollToBottomDeferred();
-    onStatusChanged();
   });
 
-  connect(client_, &ChatClient::statusChanged, this, &OverlayWindow::onStatusChanged);
-  connect(client_, &ChatClient::softErrorReceived, this, &OverlayWindow::onSoftError);
-  connect(client_, &ChatClient::fatalErrorReceived, this, &OverlayWindow::onFatalError);
+  if (client_) {
+    connect(client_, &ChatClient::softErrorReceived, this, &OverlayWindow::onSoftError);
+    connect(client_, &ChatClient::fatalErrorReceived, this, &OverlayWindow::onFatalError);
+  }
 
   platform_->configure(this, currentLayout());
   applyConfig(cfg_);
-  onStatusChanged();
   syncPlatformState();
 }
 
@@ -244,7 +230,12 @@ OverlayWindow::~OverlayWindow() {
 }
 
 void OverlayWindow::applyConfig(const Config &cfg) {
+  const OverlayLayout oldLayout = currentLayout();
+  const int oldFontSizePt = cfg_.fontSizePt;
   cfg_ = cfg;
+  const bool layoutChanged = (currentLayout() != oldLayout);
+  const bool currentlyVisible = previewMode_ ? previewVisible_ : state_.outputs().visible;
+
   delegate_->setFontSizePt(cfg_.fontSizePt);
   QFont inputFont = inputEdit_->font();
   inputFont.setPointSize(cfg_.fontSizePt);
@@ -253,18 +244,29 @@ void OverlayWindow::applyConfig(const Config &cfg) {
   promptFont.setPointSize(cfg_.fontSizePt);
   promptFont.setBold(true);
   promptLabel_->setFont(promptFont);
+
   listView_->doItemsLayout();
-  onStatusChanged();
+  if (currentlyVisible && cfg_.fontSizePt != oldFontSizePt) {
+    scrollToBottomDeferred();
+  }
   registerHotkey();
-  syncPlatformState(false, state_.outputs().visible);
+  syncPlatformState(false, currentlyVisible && layoutChanged);
   update();
 }
 
 bool OverlayWindow::registerHotkey() {
+  if (previewMode_) return false;
   return platform_->registerGlobalHotkey(cfg_.hotkey, [this]() { onToggle(); });
 }
 
+void OverlayWindow::setPreviewVisible(bool visible) {
+  if (!previewMode_ || previewVisible_ == visible) return;
+  previewVisible_ = visible;
+  syncPlatformState(false, false);
+}
+
 void OverlayWindow::onIncomingEvent() {
+  if (previewMode_) return;
   logMsg(QStringLiteral("overlay"),
          QStringLiteral("onIncomingEvent (before: mode=%1 hovering=%2)")
              .arg(QLatin1String(modeName(state_.mode())))
@@ -274,15 +276,17 @@ void OverlayWindow::onIncomingEvent() {
 }
 
 void OverlayWindow::onToggle() {
+  if (previewMode_) return;
   logMsg(QStringLiteral("overlay"),
          QStringLiteral("onToggle (before: mode=%1 hovering=%2)")
              .arg(QLatin1String(modeName(state_.mode())))
              .arg(state_.hovering()));
   state_.onToggleHotkey();
-  syncPlatformState();
+  syncPlatformState(true);
 }
 
 void OverlayWindow::onShow() {
+  if (previewMode_) return;
   logMsg(QStringLiteral("overlay"),
          QStringLiteral("onShow (before: mode=%1 hovering=%2)")
              .arg(QLatin1String(modeName(state_.mode())))
@@ -292,6 +296,7 @@ void OverlayWindow::onShow() {
 }
 
 void OverlayWindow::onHide() {
+  if (previewMode_) return;
   logMsg(QStringLiteral("overlay"),
          QStringLiteral("onHide (before: mode=%1 hovering=%2)")
              .arg(QLatin1String(modeName(state_.mode())))
@@ -314,10 +319,17 @@ void OverlayWindow::paintEvent(QPaintEvent *) {
   const int alpha = qRound(std::clamp(cfg_.bgOpacity, 0.0, 1.0) * 255.0);
   if (alpha <= 0) return;
 
+  QColor bg(cfg_.bgColor.trimmed());
+  if (!bg.isValid()) {
+    bg = QColor(12, 15, 22);
+  }
+  bg.setAlpha(alpha);
+
   QPainter p(this);
   p.setRenderHint(QPainter::Antialiasing, true);
-  p.fillRect(rect(), QColor(12, 15, 22, alpha));
-  p.setPen(QColor(255, 255, 255, qMin(35, alpha)));
+  p.fillRect(rect(), bg);
+  const int borderChannel = (bg.lightness() > 160) ? 0 : 255;
+  p.setPen(QColor(borderChannel, borderChannel, borderChannel, qMin(35, alpha)));
 
   const OverlayLayout layout = currentLayout();
   const bool isRight =
@@ -358,63 +370,51 @@ void OverlayWindow::resizeEvent(QResizeEvent *event) {
 }
 
 bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
+  if (previewMode_) {
+    return QWidget::eventFilter(watched, event);
+  }
   const auto t = event->type();
   if (t == QEvent::Enter) {
-    auto *ee = static_cast<QEnterEvent *>(event);
-    const auto *w = qobject_cast<QWidget *>(watched);
-    const QPoint posInOverlay = w ? w->mapTo(this, ee->position().toPoint()) : ee->position().toPoint();
-    const bool inside = rect().contains(posInOverlay);
-    logMsg(QStringLiteral("hover"),
-           QStringLiteral("Enter on %1 spont=%2 posInOverlay=(%3,%4) rect=%5x%6 inside=%7 mode=%8")
-               .arg(watched->objectName())
-               .arg(event->spontaneous())
-               .arg(posInOverlay.x())
-               .arg(posInOverlay.y())
-               .arg(width())
-               .arg(height())
-               .arg(inside)
-               .arg(QLatin1String(modeName(state_.mode()))));
-    if (inside) {
+    if (watched == this) {
+      if (ignoreHoverUntilLeave_) {
+        logMsg(QStringLiteral("hover"),
+               QStringLiteral("ignoring Enter (cursor was already over overlay on appear)"));
+        return QWidget::eventFilter(watched, event);
+      }
+      if (QGuiApplication::platformName().contains(QLatin1String("wayland")) &&
+          showTimer_.isValid() && showTimer_.elapsed() < 100) {
+        ignoreHoverUntilLeave_ = true;
+        logMsg(QStringLiteral("hover"),
+               QStringLiteral("ignoring initial Wayland Enter on surface map"));
+        return QWidget::eventFilter(watched, event);
+      }
+      logMsg(QStringLiteral("hover"),
+             QStringLiteral("Enter on OverlayWindow spont=%1 mode=%2")
+                 .arg(event->spontaneous())
+                 .arg(QLatin1String(modeName(state_.mode()))));
       state_.onHoverChanged(true);
       syncPlatformState();
     }
-  } else if (t == QEvent::MouseMove) {
-    auto *me = static_cast<QMouseEvent *>(event);
-    const auto *w = qobject_cast<QWidget *>(watched);
-    const QPoint posInOverlay = w ? w->mapTo(this, me->position().toPoint()) : me->position().toPoint();
-    const bool inside = rect().contains(posInOverlay);
-    if (inside != state_.hovering()) {
-      logMsg(QStringLiteral("hover"),
-             QStringLiteral("MouseMove hover=%1 posInOverlay=(%2,%3) rect=%4x%5")
-                 .arg(inside)
-                 .arg(posInOverlay.x())
-                 .arg(posInOverlay.y())
-                 .arg(width())
-                 .arg(height()));
-      state_.onHoverChanged(inside);
-      syncPlatformState();
-    }
+  } else if (t == QEvent::Wheel) {
+    refreshFadeTimer();
   } else if (t == QEvent::Leave) {
-    const QPoint lpos = mapFromGlobal(QCursor::pos());
-    const bool stillInside = (watched != this) && rect().contains(lpos);
-    logMsg(QStringLiteral("hover"),
-           QStringLiteral("Leave on %1 spont=%2 local=(%3,%4) rect=%5x%6 stillInside=%7 mode=%8")
-               .arg(watched->objectName())
-               .arg(event->spontaneous())
-               .arg(lpos.x())
-               .arg(lpos.y())
-               .arg(width())
-               .arg(height())
-               .arg(stillInside)
-               .arg(QLatin1String(modeName(state_.mode()))));
-    if (!stillInside && (state_.hovering() || state_.hoverSuppressed())) {
-      state_.onHoverChanged(false);
-      syncPlatformState();
+    if (watched == this) {
+      logMsg(QStringLiteral("hover"),
+             QStringLiteral("Leave on OverlayWindow spont=%1 mode=%2")
+                 .arg(event->spontaneous())
+                 .arg(QLatin1String(modeName(state_.mode()))));
+      ignoreHoverUntilLeave_ = false;
+      if (state_.hovering() || state_.hoverSuppressed()) {
+        state_.onHoverChanged(false);
+        syncPlatformState();
+      }
     }
   } else if (t == QEvent::WindowActivate || t == QEvent::WindowDeactivate ||
              t == QEvent::FocusIn || t == QEvent::FocusOut) {
     if (t == QEvent::WindowDeactivate) {
       pendingEscapeHide_ = false;
+    } else if (t == QEvent::WindowActivate && state_.outputs().wantsKeyboard && !inputEdit_->hasFocus()) {
+      inputEdit_->setFocus(Qt::OtherFocusReason);
     }
     logMsg(QStringLiteral("focus"),
            QStringLiteral("event=%1 on %2 mode=%3 hovering=%4")
@@ -441,6 +441,7 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
       pendingEscapeHide_ = true;
       return true;
     }
+    refreshFadeTimer();
   } else if (t == QEvent::KeyRelease) {
     auto *ke = static_cast<QKeyEvent *>(event);
     if (ke->key() == Qt::Key_Escape) {
@@ -459,6 +460,7 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
 }
 
 void OverlayWindow::onReturnPressed() {
+  if (!client_) return;
   QString localErr;
   const QString text = inputEdit_->text();
   logMsg(QStringLiteral("overlay"),
@@ -486,28 +488,6 @@ void OverlayWindow::onFadeTimeout() {
   syncPlatformState();
 }
 
-void OverlayWindow::onStatusChanged() {
-  QString prefix;
-  switch (client_->status()) {
-    case ChatClient::Status::Connected:
-      prefix = QStringLiteral("#%1 (%2 online)").arg(cfg_.room).arg(model_->members().size());
-      break;
-    case ChatClient::Status::Connecting:
-      prefix = QStringLiteral("#%1 • Connecting...").arg(cfg_.room);
-      break;
-    case ChatClient::Status::Reconnecting:
-      prefix = QStringLiteral("#%1 • Reconnecting...").arg(cfg_.room);
-      break;
-    case ChatClient::Status::FatalError:
-      prefix = QStringLiteral("#%1 • Error").arg(cfg_.room);
-      break;
-    case ChatClient::Status::Disconnected:
-      prefix = QStringLiteral("#%1 • Disconnected").arg(cfg_.room);
-      break;
-  }
-  statusLabel_->setText(prefix);
-}
-
 void OverlayWindow::onSoftError(const QString &message) {
   showNotice(message);
 }
@@ -518,7 +498,13 @@ void OverlayWindow::onFatalError(const QString &message) {
 }
 
 void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
-  const OverlayOutputs out = state_.outputs();
+  OverlayOutputs out = state_.outputs();
+  if (previewMode_) {
+    out.visible = previewVisible_;
+    out.interactive = false;
+    out.wantsKeyboard = false;
+    out.runFadeTimer = false;
+  }
 
   logMsg(QStringLiteral("state"),
          QStringLiteral("sync mode=%1 hovering=%2 suppressed=%3 -> visible=%4 interactive=%5 inputCapture=%6 runTimer=%7 restartFade=%8")
@@ -532,6 +518,18 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
              .arg(restartFade));
 
   const bool visibilityChanged = (out.visible != lastVisible_);
+  if (visibilityChanged) {
+    if (out.visible) {
+      // Ignore any synchronous Enter dispatched inside setVisibleAndPosition while mapping.
+      ignoreHoverUntilLeave_ = true;
+      showTimer_.start();
+    } else {
+      ignoreHoverUntilLeave_ = false;
+      showTimer_.invalidate();
+    }
+  }
+  setAttribute(Qt::WA_ShowWithoutActivating, !out.wantsKeyboard);
+
   if (visibilityChanged || (out.visible && forceReposition)) {
     logMsg(QStringLiteral("layer"),
            QStringLiteral("LAYER VISIBLE -> %1 (forceReposition=%2)")
@@ -539,6 +537,9 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
                .arg(forceReposition));
     platform_->setVisibleAndPosition(this, out.visible, currentLayout());
     lastVisible_ = out.visible;
+    if (visibilityChanged && out.visible) {
+      ignoreHoverUntilLeave_ = rect().contains(mapFromGlobal(QCursor::pos()));
+    }
     if (out.visible) {
       scrollToBottomDeferred();
     }
@@ -558,14 +559,13 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
     lastWantsKeyboard_ = out.wantsKeyboard;
   }
 
-  const bool showInput = out.wantsKeyboard || (out.visible && state_.hovering());
-  promptLabel_->setVisible(showInput);
-  inputEdit_->setVisible(showInput);
-  bottomSpacer_->setVisible(!showInput);
+  const bool showInput = !previewMode_ && (out.wantsKeyboard || (out.visible && state_.hovering()));
+  inputBar_->setVisible(showInput);
 
   if (out.wantsKeyboard) {
-    if (keyboardChanged || visibilityChanged) {
+    if (keyboardChanged || visibilityChanged || (restartFade && !isActiveWindow())) {
       platform_->setKeyboardFocus(this, true);
+      activateWindow();
     }
     promptLabel_->setColor(QColor(0x38, 0xBD, 0xF8));
     inputEdit_->setStyleSheet(QStringLiteral(
@@ -615,6 +615,13 @@ void OverlayWindow::showNotice(const QString &text) {
 void OverlayWindow::scrollToBottomDeferred() {
   QMetaObject::invokeMethod(
       listView_, [this]() { listView_->scrollToBottom(); }, Qt::QueuedConnection);
+}
+
+void OverlayWindow::refreshFadeTimer() {
+  if (previewMode_) return;
+  if (state_.outputs().runFadeTimer) {
+    fadeTimer_.start(cfg_.fadeTimeoutMs);
+  }
 }
 
 } // namespace openchat
