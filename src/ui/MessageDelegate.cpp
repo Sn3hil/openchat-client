@@ -9,84 +9,105 @@
 #include <QTextLayout>
 #include <QTextOption>
 #include <QtMath>
+#include <algorithm>
 #include <array>
 
 namespace openchat {
 
 namespace {
-constexpr int kHPad = 12;
-constexpr int kVPad = 4;
-constexpr qreal kStrokeWidth = 2.8;
+constexpr int kHPad = 14;
+constexpr int kFirstTopPad = 4;
+constexpr int kGroupTopPad = 10;
+constexpr int kGroupedTopPad = 3;
+constexpr int kMetaTopPad = 7;
+constexpr int kBottomPad = 2;
+constexpr qreal kHeaderBodyGap = 2.0;
+constexpr qreal kMaxStrokeWidth = 2.4;
+constexpr qint64 kGroupWindowMs = 120'000;
 
-QColor colorForSender(const QString &from) {
-  static constexpr std::array<QRgb, 8> kPalette = {
-      0xFF38BDF8, // sky
+QColor colorForSender(const QString &from, bool lightBackdrop) {
+  static constexpr std::array<QRgb, 8> kDarkPalette = {
+      0xFF60A5FA, // cobalt sky
+      0xFF6EE7B7, // soft emerald
       0xFFA78BFA, // violet
       0xFFF472B6, // pink
-      0xFF34D399, // emerald
       0xFFFBBF24, // amber
-      0xFFFB7185, // rose
-      0xFF60A5FA, // blue
       0xFF2DD4BF, // teal
+      0xFFFB7185, // rose
+      0xFF38BDF8, // cyan sky
   };
-  const size_t idx = static_cast<size_t>(qHash(from)) % kPalette.size();
-  return QColor::fromRgba(kPalette[idx]);
+  static constexpr std::array<QRgb, 8> kLightPalette = {
+      0xFF1D4ED8, // deep blue
+      0xFF047857, // deep emerald
+      0xFF6D28D9, // deep violet
+      0xFFBE185D, // deep pink
+      0xFFB45309, // deep amber
+      0xFF0F766E, // deep teal
+      0xFFBE123C, // deep rose
+      0xFF0369A1, // deep cyan
+  };
+  const auto &palette = lightBackdrop ? kLightPalette : kDarkPalette;
+  const size_t idx = static_cast<size_t>(qHash(from)) % palette.size();
+  return QColor::fromRgba(palette[idx]);
 }
 
-void appendSpan(QString &outText,
-                QList<QTextLayout::FormatRange> &fillRanges,
-                QList<QTextLayout::FormatRange> &strokeRanges,
-                const QString &part,
-                const QColor &color,
-                int weight = QFont::Normal,
-                bool italic = false) {
-  const int start = static_cast<int>(outText.size());
+bool isGroupedWithPrevious(const QModelIndex &index) {
+  if (!index.isValid() || index.row() <= 0) return false;
+  if (index.data(SessionModel::KindRole).toString() != QLatin1String("msg")) return false;
+
+  const QModelIndex prev = index.siblingAtRow(index.row() - 1);
+  if (!prev.isValid()) return false;
+  if (prev.data(SessionModel::KindRole).toString() != QLatin1String("msg")) return false;
+  if (prev.data(SessionModel::FromRole).toString() != index.data(SessionModel::FromRole).toString()) {
+    return false;
+  }
+  const qint64 curTs = index.data(SessionModel::TimestampRole).toLongLong();
+  const qint64 prevTs = prev.data(SessionModel::TimestampRole).toLongLong();
+  const qint64 delta = curTs - prevTs;
+  return delta >= 0 && delta <= kGroupWindowMs;
+}
+
+struct PreparedText {
+  QString text;
+  QList<QTextLayout::FormatRange> fills;
+  QList<QTextLayout::FormatRange> shadows;
+  QList<QTextLayout::FormatRange> strokes;
+};
+
+void appendSegment(PreparedText &out,
+                   const QString &part,
+                   const QFont &font,
+                   const QColor &fillColor,
+                   const QColor &shadowColor,
+                   qreal strokeWidth,
+                   int strokeAlpha) {
+  if (part.isEmpty()) return;
+  const int start = static_cast<int>(out.text.size());
   const int len = static_cast<int>(part.size());
 
   QTextCharFormat fillFmt;
-  fillFmt.setForeground(color);
-  fillFmt.setFontWeight(weight);
-  fillFmt.setFontItalic(italic);
-  fillRanges.push_back({start, len, fillFmt});
+  fillFmt.setFont(font);
+  fillFmt.setForeground(fillColor);
+  out.fills.push_back({start, len, fillFmt});
 
-  const QColor stroke = strokeColorFor(color);
-  QTextCharFormat strokeFmt;
-  strokeFmt.setForeground(stroke);
-  strokeFmt.setTextOutline(QPen(stroke, kStrokeWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-  strokeFmt.setFontWeight(weight);
-  strokeFmt.setFontItalic(italic);
-  strokeRanges.push_back({start, len, strokeFmt});
-
-  outText += part;
-}
-
-void buildFormattedText(const QModelIndex &index,
-                        QString &outText,
-                        QList<QTextLayout::FormatRange> &fillRanges,
-                        QList<QTextLayout::FormatRange> &strokeRanges) {
-  const QString kind = index.data(SessionModel::KindRole).toString();
-  const QString from = index.data(SessionModel::FromRole).toString();
-  const QString body = index.data(SessionModel::BodyRole).toString();
-  const qint64 tsMs = index.data(SessionModel::TimestampRole).toLongLong();
-  const QString timeStr = QStringLiteral("[%1] ").arg(
-      QDateTime::fromMSecsSinceEpoch(tsMs).toString(QStringLiteral("HH:mm")));
-
-  appendSpan(outText, fillRanges, strokeRanges, timeStr, QColor(0xCB, 0xD5, 0xE1));
-
-  if (kind == QLatin1String("msg")) {
-    appendSpan(outText, fillRanges, strokeRanges,
-               QStringLiteral("<%1> ").arg(from), colorForSender(from), QFont::DemiBold);
-    appendSpan(outText, fillRanges, strokeRanges, body, QColor(0xF8, 0xFA, 0xFC));
-  } else if (kind == QLatin1String("join")) {
-    appendSpan(outText, fillRanges, strokeRanges,
-               QStringLiteral("-- %1 joined").arg(from), QColor(0x4A, 0xDE, 0x80));
-  } else if (kind == QLatin1String("leave")) {
-    appendSpan(outText, fillRanges, strokeRanges,
-               QStringLiteral("-- %1 left").arg(from), QColor(0xFB, 0x92, 0x3C));
-  } else {
-    appendSpan(outText, fillRanges, strokeRanges,
-               QStringLiteral("* %1").arg(body), QColor(0x7D, 0xD3, 0xFC), QFont::Normal, true);
+  if (shadowColor.alpha() > 0) {
+    QTextCharFormat shadowFmt;
+    shadowFmt.setFont(font);
+    shadowFmt.setForeground(shadowColor);
+    out.shadows.push_back({start, len, shadowFmt});
   }
+
+  if (strokeWidth > 0.05 && strokeAlpha > 0) {
+    QColor stroke = strokeColorFor(fillColor);
+    stroke.setAlpha(strokeAlpha);
+    QTextCharFormat strokeFmt;
+    strokeFmt.setFont(font);
+    strokeFmt.setForeground(stroke);
+    strokeFmt.setTextOutline(QPen(stroke, strokeWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    out.strokes.push_back({start, len, strokeFmt});
+  }
+
+  out.text += part;
 }
 
 qreal layoutLines(QTextLayout &layout, qreal maxWidth) {
@@ -104,6 +125,131 @@ qreal layoutLines(QTextLayout &layout, qreal maxWidth) {
   }
   layout.endLayout();
   return y;
+}
+
+void drawPrepared(QPainter *painter,
+                  const QFont &baseFont,
+                  const PreparedText &prep,
+                  qreal maxWidth,
+                  const QPointF &origin) {
+  if (!prep.strokes.isEmpty()) {
+    QTextLayout strokeLayout(prep.text, baseFont);
+    strokeLayout.setFormats(prep.strokes);
+    layoutLines(strokeLayout, maxWidth);
+    strokeLayout.draw(painter, origin);
+  } else if (!prep.shadows.isEmpty()) {
+    QTextLayout shadowLayout(prep.text, baseFont);
+    shadowLayout.setFormats(prep.shadows);
+    layoutLines(shadowLayout, maxWidth);
+    shadowLayout.draw(painter, origin + QPointF(0.0, 1.0));
+  }
+
+  QTextLayout fillLayout(prep.text, baseFont);
+  fillLayout.setFormats(prep.fills);
+  layoutLines(fillLayout, maxWidth);
+  fillLayout.draw(painter, origin);
+}
+
+struct RowRenderData {
+  int topPad = kFirstTopPad;
+  int bottomPad = kBottomPad;
+  bool hasHeader = false;
+  PreparedText header;
+  PreparedText body;
+};
+
+RowRenderData buildRowRenderData(const QModelIndex &index,
+                                 const QFont &baseOptionFont,
+                                 int fontSizePt,
+                                 const QColor &bgColor,
+                                 qreal bgOpacity) {
+  const bool lightBackdrop = (bgOpacity >= 0.45 && bgColor.lightness() > 160);
+  const qreal transparentFactor = std::clamp((0.35 - bgOpacity) / 0.35, 0.0, 1.0);
+  const qreal strokeWidth = kMaxStrokeWidth * transparentFactor;
+  const int strokeAlpha = qRound(235.0 * transparentFactor);
+  const int shadowAlpha = lightBackdrop
+      ? 0
+      : qRound(std::clamp(110.0 * (1.0 - bgOpacity * 0.75), 24.0, 110.0));
+  const QColor softShadow(0, 0, 0, shadowAlpha);
+
+  QFont bodyFont = baseOptionFont;
+  bodyFont.setPointSize(fontSizePt);
+  bodyFont.setWeight(QFont::Normal);
+  bodyFont.setItalic(false);
+
+  QFont nameFont = bodyFont;
+  nameFont.setWeight(QFont::DemiBold);
+
+  QFont timeFont = bodyFont;
+  timeFont.setPointSizeF(qMax<qreal>(8.0, fontSizePt * 0.84));
+  timeFont.setWeight(QFont::Normal);
+
+  QFont metaFont = bodyFont;
+  metaFont.setPointSizeF(qMax<qreal>(8.5, fontSizePt * 0.92));
+  metaFont.setWeight(QFont::Normal);
+
+  const QColor bodyColor = lightBackdrop ? QColor(0x0F, 0x17, 0x2A) : QColor(0xE4, 0xE4, 0xE7);
+  const QColor timeColor = lightBackdrop ? QColor(0x64, 0x74, 0x8B) : QColor(0x71, 0x71, 0x7A);
+  const QColor metaColor = lightBackdrop ? QColor(0x47, 0x55, 0x69) : QColor(0x9C, 0xA3, 0xAF);
+  const QColor sysColor = lightBackdrop ? QColor(0x47, 0x55, 0x69) : QColor(0x94, 0xA3, 0xB8);
+
+  const QString kind = index.data(SessionModel::KindRole).toString();
+  const QString from = index.data(SessionModel::FromRole).toString();
+  const QString body = index.data(SessionModel::BodyRole).toString();
+  const qint64 tsMs = index.data(SessionModel::TimestampRole).toLongLong();
+  const QString timeStr = QDateTime::fromMSecsSinceEpoch(tsMs).toString(QStringLiteral("HH:mm"));
+  const bool isFirst = (index.row() == 0);
+
+  RowRenderData out;
+  if (kind == QLatin1String("msg")) {
+    const bool grouped = isGroupedWithPrevious(index);
+    out.topPad = isFirst ? kFirstTopPad : (grouped ? kGroupedTopPad : kGroupTopPad);
+    out.bottomPad = kBottomPad;
+    out.hasHeader = !grouped;
+    if (out.hasHeader) {
+      appendSegment(out.header,
+                    from,
+                    nameFont,
+                    colorForSender(from, lightBackdrop),
+                    softShadow,
+                    strokeWidth,
+                    strokeAlpha);
+      appendSegment(out.header,
+                    QStringLiteral("  %1").arg(timeStr),
+                    timeFont,
+                    timeColor,
+                    softShadow,
+                    strokeWidth,
+                    strokeAlpha);
+    }
+    appendSegment(out.body, body, bodyFont, bodyColor, softShadow, strokeWidth, strokeAlpha);
+    return out;
+  }
+
+  out.topPad = isFirst ? kFirstTopPad : kMetaTopPad;
+  out.bottomPad = kBottomPad + 1;
+  out.hasHeader = false;
+
+  QString summary;
+  QColor summaryColor = metaColor;
+  if (kind == QLatin1String("join")) {
+    summary = QStringLiteral("%1 joined").arg(from);
+  } else if (kind == QLatin1String("leave")) {
+    summary = QStringLiteral("%1 left").arg(from);
+  } else {
+    summary = body;
+    summaryColor = sysColor;
+  }
+
+  appendSegment(out.body, summary, metaFont, summaryColor, softShadow, strokeWidth, strokeAlpha);
+  appendSegment(out.body,
+                QStringLiteral("  %1").arg(timeStr),
+                timeFont,
+                timeColor,
+                softShadow,
+                strokeWidth,
+                strokeAlpha);
+  return out;
 }
 } // namespace
 
@@ -124,34 +270,35 @@ void MessageDelegate::setFontSizePt(int fontSizePt) {
   fontSizePt_ = fontSizePt;
 }
 
+void MessageDelegate::setBackdrop(const QColor &bgColor, qreal bgOpacity) {
+  bgColor_ = bgColor.isValid() ? bgColor : QColor(12, 15, 22);
+  bgOpacity_ = std::clamp(bgOpacity, 0.0, 1.0);
+}
+
 void MessageDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const {
   if (!index.isValid()) return;
 
   painter->save();
   painter->setRenderHint(QPainter::Antialiasing, true);
+  painter->setRenderHint(QPainter::TextAntialiasing, true);
+
   QFont font = option.font;
   font.setPointSize(fontSizePt_);
   painter->setFont(font);
 
-  QString text;
-  QList<QTextLayout::FormatRange> fillRanges;
-  QList<QTextLayout::FormatRange> strokeRanges;
-  buildFormattedText(index, text, fillRanges, strokeRanges);
-
+  const RowRenderData row = buildRowRenderData(index, option.font, fontSizePt_, bgColor_, bgOpacity_);
   const qreal availW = qMax<qreal>(80.0, option.rect.width() - 2 * kHPad);
-  const QPointF origin(option.rect.left() + kHPad, option.rect.top() + kVPad);
+  qreal y = option.rect.top() + row.topPad;
 
-  // Two-pass plain-text layout: outer hue-tinted stroke underneath, crisp fill on top.
-  QTextLayout strokeLayout(text, font);
-  strokeLayout.setFormats(strokeRanges);
-  layoutLines(strokeLayout, availW);
-  strokeLayout.draw(painter, origin);
+  if (row.hasHeader) {
+    QTextLayout measureHeader(row.header.text, font);
+    measureHeader.setFormats(row.header.fills);
+    const qreal headerH = layoutLines(measureHeader, availW);
+    drawPrepared(painter, font, row.header, availW, QPointF(option.rect.left() + kHPad, y));
+    y += headerH + kHeaderBodyGap;
+  }
 
-  QTextLayout fillLayout(text, font);
-  fillLayout.setFormats(fillRanges);
-  layoutLines(fillLayout, availW);
-  fillLayout.draw(painter, origin);
-
+  drawPrepared(painter, font, row.body, availW, QPointF(option.rect.left() + kHPad, y));
   painter->restore();
 }
 
@@ -161,16 +308,22 @@ QSize MessageDelegate::sizeHint(const QStyleOptionViewItem &option, const QModel
   QFont font = option.font;
   font.setPointSize(fontSizePt_);
 
-  QString text;
-  QList<QTextLayout::FormatRange> fillRanges;
-  QList<QTextLayout::FormatRange> strokeRanges;
-  buildFormattedText(index, text, fillRanges, strokeRanges);
-
-  QTextLayout layout(text, font);
+  const RowRenderData row = buildRowRenderData(index, option.font, fontSizePt_, bgColor_, bgOpacity_);
   const int rectW = option.rect.width() > 0 ? option.rect.width() : 480;
   const qreal availW = qMax<qreal>(80.0, rectW - 2 * kHPad);
-  const qreal height = layoutLines(layout, availW);
-  return QSize(rectW, qCeil(height) + 2 * kVPad);
+
+  qreal totalH = row.topPad + row.bottomPad;
+  if (row.hasHeader) {
+    QTextLayout headerLayout(row.header.text, font);
+    headerLayout.setFormats(row.header.fills);
+    totalH += layoutLines(headerLayout, availW) + kHeaderBodyGap;
+  }
+
+  QTextLayout bodyLayout(row.body.text, font);
+  bodyLayout.setFormats(row.body.fills);
+  totalH += layoutLines(bodyLayout, availW);
+
+  return QSize(rectW, qCeil(totalH));
 }
 
 } // namespace openchat

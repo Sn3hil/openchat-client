@@ -8,6 +8,7 @@
 #include <QWidget>
 #include <memory>
 
+class QGraphicsDropShadowEffect;
 class QLabel;
 class QLineEdit;
 class QListView;
@@ -76,6 +77,7 @@ private:
   QWidget *inputBar_ = nullptr;
   OutlinedLabel *promptLabel_ = nullptr;
   QLineEdit *inputEdit_ = nullptr;
+  QGraphicsDropShadowEffect *inputShadow_ = nullptr;
 
   QTimer fadeTimer_;
   QTimer noticeTimer_;
