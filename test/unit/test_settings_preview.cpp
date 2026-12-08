@@ -327,6 +327,98 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
   }
 
+  void hover_in_composing_and_multiple_enter_leave_cycles() {
+    SessionModel model(100);
+    model.appendEvent({1, 1000, QStringLiteral("msg"), QStringLiteral("alex"),
+                       QStringLiteral("composing hover check")});
+
+    Config cfg;
+    cfg.corner = QStringLiteral("bottom-right");
+    cfg.widthPercent = 40;
+    cfg.heightPercent = 30;
+    cfg.fadeTimeoutMs = 150;
+
+    OverlayWindow overlay(&model, nullptr, cfg);
+    overlay.onToggle();
+    QTRY_VERIFY(overlay.isVisible());
+    QVERIFY(!overlay.rect().contains(overlay.mapFromGlobal(QCursor::pos())));
+    QVERIFY(overlay.isFadeTimerActive());
+
+    // Entering before fade expires cancels the timer; overlay stays visible past fadeTimeoutMs.
+    QTest::qWait(80);
+    QEnterEvent enter1(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10));
+    QCoreApplication::sendEvent(&overlay, &enter1);
+    QVERIFY(!overlay.isFadeTimerActive());
+
+    QTest::qWait(220);
+    QVERIFY(overlay.isVisible());
+
+    // Leaving restarts the fade timer; re-entering before it expires cancels it again.
+    QEvent leave1(QEvent::Leave);
+    QCoreApplication::sendEvent(&overlay, &leave1);
+    QVERIFY(overlay.isFadeTimerActive());
+
+    QTest::qWait(80);
+    QEnterEvent enter2(QPointF(15, 15), QPointF(15, 15), QPointF(15, 15));
+    QCoreApplication::sendEvent(&overlay, &enter2);
+    QVERIFY(!overlay.isFadeTimerActive());
+
+    QTest::qWait(220);
+    QVERIFY(overlay.isVisible());
+
+    // Only after Leave without re-entry does the overlay fade away.
+    QEvent leave2(QEvent::Leave);
+    QCoreApplication::sendEvent(&overlay, &leave2);
+    QVERIFY(overlay.isFadeTimerActive());
+    QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
+  }
+
+  void cursor_already_at_overlay_position_stays_ignored_until_leave() {
+    SessionModel model(100);
+    model.appendEvent({1, 1000, QStringLiteral("msg"), QStringLiteral("alex"),
+                       QStringLiteral("stationary cursor check")});
+
+    Config cfg;
+    cfg.corner = QStringLiteral("top-left");
+    cfg.widthPercent = 60;
+    cfg.heightPercent = 30;
+    cfg.fadeTimeoutMs = 200;
+
+    OverlayWindow overlay(&model, nullptr, cfg);
+    overlay.onIncomingEvent();
+    QTRY_VERIFY(overlay.isVisible());
+    QVERIFY(overlay.rect().contains(overlay.mapFromGlobal(QCursor::pos())));
+    QVERIFY(overlay.isFadeTimerActive());
+
+    // Even after a delay, an Enter when cursor was already inside on appear does not stop fade.
+    QTest::qWait(120);
+    const QPoint localCursor = overlay.mapFromGlobal(QCursor::pos());
+    QEnterEvent delayedEnter(localCursor, localCursor, QCursor::pos());
+    QCoreApplication::sendEvent(&overlay, &delayedEnter);
+    QVERIFY(overlay.isFadeTimerActive());
+    QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
+
+    // Re-appearing while cursor never left still requires Leave before Enter activates hover.
+    overlay.onIncomingEvent();
+    QTRY_VERIFY(overlay.isVisible());
+    QCoreApplication::sendEvent(&overlay, &delayedEnter);
+    QVERIFY(overlay.isFadeTimerActive());
+
+    QEvent leaveEv(QEvent::Leave);
+    QCoreApplication::sendEvent(&overlay, &leaveEv);
+    QEnterEvent realEnter(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10));
+    QCoreApplication::sendEvent(&overlay, &realEnter);
+    QVERIFY(!overlay.isFadeTimerActive());
+
+    QTest::qWait(260);
+    QVERIFY(overlay.isVisible());
+
+    QEvent exitEv(QEvent::Leave);
+    QCoreApplication::sendEvent(&overlay, &exitEv);
+    QVERIFY(overlay.isFadeTimerActive());
+    QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
+  }
+
   void user_actions_focus_input_and_incoming_never_steals_back() {
     QWidget otherApp;
     otherApp.resize(200, 120);

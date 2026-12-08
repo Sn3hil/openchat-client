@@ -26,6 +26,10 @@ public:
   virtual void setVisibleAndPosition(QWidget *w, bool visible, const OverlayLayout &layout) = 0;
   virtual void setInteractive(QWidget *w, bool interactive) = 0;
   virtual void setKeyboardFocus(QWidget *w, bool wantFocus) = 0;
+  virtual void setHoverCallback(std::function<void(bool inside)> onHoverChanged) {
+    Q_UNUSED(onHoverChanged);
+  }
+  virtual bool handlesNativeHover() const { return false; }
   virtual bool registerGlobalHotkey(const QString &seq, std::function<void()> onTrigger) {
     Q_UNUSED(seq);
     Q_UNUSED(onTrigger);
