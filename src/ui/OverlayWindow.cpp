@@ -11,6 +11,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListView>
 #include <QMetaObject>
@@ -183,15 +184,18 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   listView_->setObjectName(QStringLiteral("ListView"));
   listView_->viewport()->setObjectName(QStringLiteral("ListViewport"));
   listView_->verticalScrollBar()->setObjectName(QStringLiteral("ScrollBar"));
+  inputBar_->setObjectName(QStringLiteral("InputBar"));
   inputEdit_->setObjectName(QStringLiteral("InputEdit"));
 
   installEventFilter(this);
   listView_->setMouseTracking(true);
   listView_->viewport()->setMouseTracking(true);
+  inputBar_->setMouseTracking(true);
   inputEdit_->setMouseTracking(true);
   listView_->installEventFilter(this);
   listView_->viewport()->installEventFilter(this);
   listView_->verticalScrollBar()->installEventFilter(this);
+  inputBar_->installEventFilter(this);
   inputEdit_->installEventFilter(this);
 
   fadeTimer_.setSingleShot(true);
@@ -202,14 +206,27 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   connect(inputEdit_, &QLineEdit::returnPressed, this, &OverlayWindow::onReturnPressed);
   connect(inputEdit_, &QLineEdit::textEdited, this, [this]() { refreshFadeTimer(); });
 
-  connect(model_, &QAbstractItemModel::rowsAboutToBeInserted, this, [this]() {
+  auto *scrollBar = listView_->verticalScrollBar();
+  connect(scrollBar, &QScrollBar::valueChanged, this, [this](int) {
+    if (autoScrolling_) return;
     auto *bar = listView_->verticalScrollBar();
-    wasAtBottom_ = (bar->value() >= bar->maximum() - 4);
+    stickToBottom_ = (bar->value() >= bar->maximum() - 4);
+  });
+  connect(scrollBar, &QScrollBar::rangeChanged, this, [this](int, int max) {
+    if (stickToBottom_ && !autoScrolling_) {
+      auto *bar = listView_->verticalScrollBar();
+      if (bar->value() != max) {
+        autoScrolling_ = true;
+        bar->setValue(max);
+        autoScrolling_ = false;
+      }
+    }
   });
   connect(model_, &QAbstractItemModel::rowsInserted, this, [this]() {
-    if (wasAtBottom_) scrollToBottomDeferred();
+    if (stickToBottom_) scrollToBottomDeferred();
   });
   connect(model_, &QAbstractItemModel::modelReset, this, [this]() {
+    stickToBottom_ = true;
     scrollToBottomDeferred();
   });
 
@@ -246,7 +263,7 @@ void OverlayWindow::applyConfig(const Config &cfg) {
   promptLabel_->setFont(promptFont);
 
   listView_->doItemsLayout();
-  if (currentlyVisible && cfg_.fontSizePt != oldFontSizePt) {
+  if (currentlyVisible && cfg_.fontSizePt != oldFontSizePt && stickToBottom_) {
     scrollToBottomDeferred();
   }
   registerHotkey();
@@ -271,8 +288,10 @@ void OverlayWindow::onIncomingEvent() {
          QStringLiteral("onIncomingEvent (before: mode=%1 hovering=%2)")
              .arg(QLatin1String(modeName(state_.mode())))
              .arg(state_.hovering()));
+  stickToBottom_ = true;
   state_.onIncomingEvent();
-  syncPlatformState(true);
+  syncPlatformState(true, false, false);
+  scrollToBottomDeferred();
 }
 
 void OverlayWindow::onToggle() {
@@ -282,7 +301,7 @@ void OverlayWindow::onToggle() {
              .arg(QLatin1String(modeName(state_.mode())))
              .arg(state_.hovering()));
   state_.onToggleHotkey();
-  syncPlatformState(true);
+  syncPlatformState(true, false, state_.outputs().wantsKeyboard);
 }
 
 void OverlayWindow::onShow() {
@@ -292,7 +311,7 @@ void OverlayWindow::onShow() {
              .arg(QLatin1String(modeName(state_.mode())))
              .arg(state_.hovering()));
   state_.onShowCommand();
-  syncPlatformState(true);
+  syncPlatformState(true, false, true);
 }
 
 void OverlayWindow::onHide() {
@@ -395,6 +414,8 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
       state_.onHoverChanged(true);
       syncPlatformState();
     }
+  } else if (watched == listView_ && t == QEvent::Resize) {
+    if (stickToBottom_) scrollToBottomDeferred();
   } else if (t == QEvent::Wheel) {
     refreshFadeTimer();
   } else if (t == QEvent::Leave) {
@@ -415,6 +436,8 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
       pendingEscapeHide_ = false;
     } else if (t == QEvent::WindowActivate && state_.outputs().wantsKeyboard && !inputEdit_->hasFocus()) {
       inputEdit_->setFocus(Qt::OtherFocusReason);
+    } else if (t == QEvent::FocusIn && watched == inputEdit_ && !state_.outputs().wantsKeyboard) {
+      inputEdit_->clearFocus();
     }
     logMsg(QStringLiteral("focus"),
            QStringLiteral("event=%1 on %2 mode=%3 hovering=%4")
@@ -422,11 +445,13 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
                .arg(watched->objectName())
                .arg(QLatin1String(modeName(state_.mode())))
                .arg(state_.hovering()));
-  } else if (watched == inputEdit_ && t == QEvent::MouseButtonPress) {
+  } else if ((watched == inputEdit_ || watched == inputBar_) && t == QEvent::MouseButtonPress) {
     if (state_.mode() == OverlayMode::Peeking) {
       logMsg(QStringLiteral("overlay"), QStringLiteral("input clicked while Peeking -> Composing"));
       state_.onFocusInputClicked();
-      syncPlatformState();
+      syncPlatformState(false, false, true);
+    } else if (state_.mode() == OverlayMode::Composing && !isActiveWindow()) {
+      syncPlatformState(false, false, true);
     }
   } else if (t == QEvent::KeyPress) {
     auto *ke = static_cast<QKeyEvent *>(event);
@@ -471,8 +496,10 @@ void OverlayWindow::onReturnPressed() {
   if (client_->sendChatMessage(text, &localErr)) {
     inputEdit_->clear();
     noticeLabel_->hide();
+    stickToBottom_ = true;
     state_.onMessageSent(cfg_.unfocusOnSend);
     syncPlatformState(true);
+    scrollToBottomDeferred();
   } else if (!localErr.isEmpty()) {
     logMsg(QStringLiteral("overlay"), QStringLiteral("sendChatMessage failed: %1").arg(localErr));
     showNotice(localErr);
@@ -497,7 +524,7 @@ void OverlayWindow::onFatalError(const QString &message) {
   onIncomingEvent();
 }
 
-void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
+void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bool focusRequested) {
   OverlayOutputs out = state_.outputs();
   if (previewMode_) {
     out.visible = previewVisible_;
@@ -530,6 +557,12 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
   }
   setAttribute(Qt::WA_ShowWithoutActivating, !out.wantsKeyboard);
 
+  const bool showInput = !previewMode_ && (out.wantsKeyboard || (out.visible && state_.hovering()));
+  const bool inputVisibilityChanged = (inputBar_->isVisible() != showInput);
+  if (out.visible && inputVisibilityChanged) {
+    inputBar_->setVisible(showInput);
+  }
+
   if (visibilityChanged || (out.visible && forceReposition)) {
     logMsg(QStringLiteral("layer"),
            QStringLiteral("LAYER VISIBLE -> %1 (forceReposition=%2)")
@@ -539,9 +572,6 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
     lastVisible_ = out.visible;
     if (visibilityChanged && out.visible) {
       ignoreHoverUntilLeave_ = rect().contains(mapFromGlobal(QCursor::pos()));
-    }
-    if (out.visible) {
-      scrollToBottomDeferred();
     }
   }
 
@@ -559,11 +589,15 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
     lastWantsKeyboard_ = out.wantsKeyboard;
   }
 
-  const bool showInput = !previewMode_ && (out.wantsKeyboard || (out.visible && state_.hovering()));
-  inputBar_->setVisible(showInput);
+  if (!out.visible && inputVisibilityChanged) {
+    inputBar_->setVisible(false);
+  }
+  if (out.visible && (visibilityChanged || forceReposition || inputVisibilityChanged) && stickToBottom_) {
+    scrollToBottomDeferred();
+  }
 
   if (out.wantsKeyboard) {
-    if (keyboardChanged || visibilityChanged || (restartFade && !isActiveWindow())) {
+    if (keyboardChanged || visibilityChanged || (focusRequested && !isActiveWindow())) {
       platform_->setKeyboardFocus(this, true);
       activateWindow();
     }
@@ -571,7 +605,8 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition) {
     inputEdit_->setStyleSheet(QStringLiteral(
         "QLineEdit { color: #F8FAFC; background: transparent; border: none; padding: 0px;"
         " selection-background-color: rgba(56, 189, 248, 120); }"));
-    if (!inputEdit_->hasFocus()) {
+    if ((keyboardChanged || visibilityChanged || focusRequested || isActiveWindow()) &&
+        !inputEdit_->hasFocus()) {
       inputEdit_->setFocus(Qt::OtherFocusReason);
     }
   } else {
@@ -612,9 +647,23 @@ void OverlayWindow::showNotice(const QString &text) {
   noticeTimer_.start(4000);
 }
 
+void OverlayWindow::scrollToBottomNow() {
+  if (autoScrolling_) return;
+  autoScrolling_ = true;
+  listView_->scrollToBottom();
+  autoScrolling_ = false;
+}
+
 void OverlayWindow::scrollToBottomDeferred() {
   QMetaObject::invokeMethod(
-      listView_, [this]() { listView_->scrollToBottom(); }, Qt::QueuedConnection);
+      listView_,
+      [this]() {
+        if (!stickToBottom_) return;
+        if (layout()) layout()->activate();
+        listView_->doItemsLayout();
+        scrollToBottomNow();
+      },
+      Qt::QueuedConnection);
 }
 
 void OverlayWindow::refreshFadeTimer() {

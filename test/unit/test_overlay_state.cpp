@@ -7,22 +7,22 @@ using namespace openchat;
 class TestOverlayState : public QObject {
   Q_OBJECT
 private slots:
-  void incoming_focuses_and_fades_when_not_hovered() {
+  void incoming_peeks_without_focus_and_fades_when_not_hovered() {
     OverlayStateMachine sm;
     QVERIFY(!sm.outputs().visible);
     QVERIFY(!sm.outputs().interactive);
 
     sm.onIncomingEvent();
-    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QCOMPARE(sm.mode(), OverlayMode::Peeking);
     QVERIFY(sm.outputs().visible);
     QVERIFY(sm.outputs().interactive);
-    QVERIFY(sm.outputs().wantsKeyboard);
+    QVERIFY(!sm.outputs().wantsKeyboard);
     QVERIFY(sm.outputs().runFadeTimer);
 
     sm.onHoverChanged(true);
     QVERIFY(!sm.outputs().runFadeTimer);
     sm.onFadeTimerExpired();
-    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QCOMPARE(sm.mode(), OverlayMode::Peeking);
 
     sm.onHoverChanged(false);
     QVERIFY(sm.outputs().runFadeTimer);
@@ -46,10 +46,17 @@ private slots:
     QVERIFY(!sm.hovering());
     QVERIFY(sm.hoverSuppressed());
 
-    // Re-appearing after escape while hovered must not leave hovering stuck true.
+    // Re-appearing on an incoming event after escape must peek without stealing focus
+    // and must not leave hovering stuck true.
     sm.onIncomingEvent();
-    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QCOMPARE(sm.mode(), OverlayMode::Peeking);
+    QVERIFY(!sm.outputs().wantsKeyboard);
     QVERIFY(sm.outputs().runFadeTimer);
+
+    // Toggling while peeking promotes to Composing with keyboard focus.
+    sm.onToggleHotkey();
+    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QVERIFY(sm.outputs().wantsKeyboard);
 
     sm.onHoverChanged(true);
     sm.onEscape();
@@ -79,6 +86,11 @@ private slots:
     QVERIFY(!sm.outputs().wantsKeyboard);
 
     sm.onFocusInputClicked();
+    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QVERIFY(sm.outputs().wantsKeyboard);
+
+    // Incoming message while actively composing keeps Composing mode intact.
+    sm.onIncomingEvent();
     QCOMPARE(sm.mode(), OverlayMode::Composing);
     QVERIFY(sm.outputs().wantsKeyboard);
 

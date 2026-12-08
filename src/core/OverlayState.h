@@ -8,7 +8,7 @@ struct OverlayOutputs {
   bool visible = false;
   bool interactive = false;   // true when visible so scrolling works immediately
   bool wantsKeyboard = false; // true only in Composing
-  bool runFadeTimer = false;  // true in Peeking when !hovering
+  bool runFadeTimer = false;  // true when visible and !hovering
 };
 
 class OverlayStateMachine {
@@ -28,7 +28,7 @@ public:
 
   void onIncomingEvent() {
     suppressHoverUntilExit_ = false;
-    if (mode_ == OverlayMode::Hidden) mode_ = OverlayMode::Composing;
+    if (mode_ == OverlayMode::Hidden) mode_ = OverlayMode::Peeking;
   }
 
   void onToggleHotkey() {
