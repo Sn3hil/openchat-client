@@ -48,6 +48,51 @@ private slots:
     QCOMPARE(model.data(model.index(0), SessionModel::IdRole).toLongLong(), qint64{2});
     QCOMPARE(model.data(model.index(2), SessionModel::IdRole).toLongLong(), qint64{4});
   }
+
+  void quiet_reconnect_suppresses_duplicate_notice_and_popup() {
+    SessionModel model(100);
+    WelcomeFrame initial;
+    initial.you = QStringLiteral("alice");
+    initial.created = true;
+    initial.members = {QStringLiteral("alice")};
+    initial.log = {{1, 1000, QStringLiteral("join"), QStringLiteral("alice"), {}}};
+
+    QVERIFY(model.applyWelcome(QStringLiteral("r"), initial, 1500, false));
+    QCOMPARE(model.rowCount(), 2); // join + "* created room..."
+    QCOMPARE(model.lastSeenEventId(), qint64{1});
+
+    model.appendEvent({2, 2000, QStringLiteral("msg"), QStringLiteral("alice"), QStringLiteral("hi")});
+    QCOMPARE(model.lastSeenEventId(), qint64{2});
+
+    // Quiet reconnect to the same session with no new events -> no notice, returns false
+    WelcomeFrame quiet;
+    quiet.you = QStringLiteral("alice");
+    quiet.created = false;
+    quiet.members = {QStringLiteral("alice")};
+    quiet.log = {
+        {1, 1000, QStringLiteral("join"), QStringLiteral("alice"), {}},
+        {2, 2000, QStringLiteral("msg"), QStringLiteral("alice"), QStringLiteral("hi")},
+    };
+    QVERIFY(!model.applyWelcome(QStringLiteral("r"), quiet, 3000, true));
+    QCOMPARE(model.rowCount(), 2); // no "* joined..." appended
+
+    // Reconnect where a message arrived while offline -> returns true, still no duplicate "* joined..."
+    WelcomeFrame withUnseen = quiet;
+    withUnseen.log.push_back({3, 3500, QStringLiteral("msg"), QStringLiteral("bob"), QStringLiteral("missed me?")});
+    QVERIFY(model.applyWelcome(QStringLiteral("r"), withUnseen, 4000, true));
+    QCOMPARE(model.rowCount(), 3);
+    QCOMPARE(model.lastSeenEventId(), qint64{3});
+
+    // Reconnect after room was destroyed & recreated -> returns true and appends system notice
+    WelcomeFrame recreated;
+    recreated.you = QStringLiteral("alice");
+    recreated.created = true;
+    recreated.members = {QStringLiteral("alice")};
+    recreated.log = {{1, 5000, QStringLiteral("join"), QStringLiteral("alice"), {}}};
+    QVERIFY(model.applyWelcome(QStringLiteral("r"), recreated, 5500, true));
+    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.data(model.index(1), SessionModel::KindRole).toString(), QStringLiteral("system"));
+  }
 };
 
 QTEST_MAIN(TestSessionModel)
