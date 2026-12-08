@@ -1,4 +1,5 @@
 #include "core/SessionModel.h"
+#include "ui/MessageDelegate.h"
 #include "ui/OverlayWindow.h"
 #include "ui/SettingsDialog.h"
 #include "ui/TrayController.h"
@@ -9,16 +10,19 @@
 #include <QCursor>
 #include <QEnterEvent>
 #include <QGuiApplication>
+#include <QImage>
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyleOptionViewItem>
 #include <QTemporaryDir>
 #include <QWheelEvent>
 #include <QtTest>
@@ -555,6 +559,61 @@ private slots:
     QVERIFY(toggleAction != nullptr);
     toggleAction->trigger();
     QCOMPARE(toggleSpy.count(), 1);
+  }
+
+  void message_delegate_groups_consecutive_sender_messages_and_paints_cleanly() {
+    SessionModel model(100);
+    model.appendEvent({1, 1'700'000'000'000LL, QStringLiteral("join"), QStringLiteral("arka"), {}});
+    model.appendEvent({2, 1'700'000'010'000LL, QStringLiteral("msg"), QStringLiteral("arka"),
+                       QStringLiteral("testing the frosted backdrop")});
+    model.appendEvent({3, 1'700'000'025'000LL, QStringLiteral("msg"), QStringLiteral("arka"),
+                       QStringLiteral("second consecutive line")});
+    model.appendEvent({4, 1'700'000'200'000LL, QStringLiteral("msg"), QStringLiteral("arka"),
+                       QStringLiteral("after group window expires")});
+    model.appendEvent({5, 1'700'000'210'000LL, QStringLiteral("leave"), QStringLiteral("arka"), {}});
+
+    MessageDelegate delegate(12);
+    delegate.setBackdrop(QColor(0x0C, 0x0F, 0x16), 0.55);
+
+    QStyleOptionViewItem opt;
+    opt.rect = QRect(0, 0, 420, 40);
+
+    const QSize firstMsg = delegate.sizeHint(opt, model.index(1));
+    const QSize groupedMsg = delegate.sizeHint(opt, model.index(2));
+    const QSize expiredGroupMsg = delegate.sizeHint(opt, model.index(3));
+
+    QVERIFY(firstMsg.height() > groupedMsg.height());
+    QVERIFY(expiredGroupMsg.height() > groupedMsg.height());
+
+    QImage canvas(420, 220, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(Qt::transparent);
+    QPainter p(&canvas);
+    int y = 0;
+    for (int row = 0; row < model.rowCount(); ++row) {
+      const QModelIndex idx = model.index(row);
+      const QSize sz = delegate.sizeHint(opt, idx);
+      opt.rect = QRect(0, y, 420, sz.height());
+      delegate.paint(&p, opt, idx);
+      y += sz.height();
+    }
+    delegate.setBackdrop(QColor(0x0C, 0x0F, 0x16), 0.0);
+    opt.rect = QRect(0, 0, 420, firstMsg.height());
+    delegate.paint(&p, opt, model.index(1));
+    p.end();
+    QVERIFY(!canvas.isNull());
+
+    Config cfg;
+    cfg.corner = QStringLiteral("top-right");
+    cfg.marginX = 16;
+    cfg.marginY = 16;
+    cfg.widthPercent = 40;
+    cfg.heightPercent = 30;
+    cfg.bgOpacity = 0.65;
+    OverlayWindow overlay(&model, nullptr, cfg, nullptr, true);
+    overlay.setPreviewVisible(true);
+    QTRY_VERIFY(overlay.isVisible());
+    const QPixmap shot = overlay.grab();
+    QVERIFY(!shot.isNull());
   }
 };
 

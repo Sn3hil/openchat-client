@@ -13,9 +13,11 @@
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
+#include <QLinearGradient>
 #include <QListView>
 #include <QMetaObject>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPen>
 #include <QScreen>
 #include <QScrollBar>
@@ -46,6 +48,15 @@ public:
     update();
   }
 
+  void setBackdrop(const QColor &bgColor, qreal bgOpacity) {
+    const QColor nextBg = bgColor.isValid() ? bgColor : QColor(12, 15, 22);
+    const qreal nextOpacity = std::clamp(bgOpacity, 0.0, 1.0);
+    if (bgColor_ == nextBg && qFuzzyCompare(bgOpacity_, nextOpacity)) return;
+    bgColor_ = nextBg;
+    bgOpacity_ = nextOpacity;
+    update();
+  }
+
   void setBold(bool bold) {
     QFont f = font();
     f.setBold(bold);
@@ -64,21 +75,22 @@ protected:
     if (text_.isEmpty()) return;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing, true);
+    p.setRenderHint(QPainter::TextAntialiasing, true);
 
     const QFont f = font();
     const QFontMetrics fm(f);
     const qreal y = (height() - fm.height()) / 2.0;
     const QPointF origin(2.0, y);
 
-    const QColor stroke = strokeColorFor(color_);
-    QTextCharFormat strokeFmt;
-    strokeFmt.setForeground(stroke);
-    strokeFmt.setTextOutline(QPen(stroke, 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const bool lightBackdrop = (bgOpacity_ >= 0.45 && bgColor_.lightness() > 160);
+    const qreal transparentFactor = std::clamp((0.35 - bgOpacity_) / 0.35, 0.0, 1.0);
+    const qreal strokeWidth = 2.4 * transparentFactor;
+    const int strokeAlpha = qRound(235.0 * transparentFactor);
 
     QTextCharFormat fillFmt;
     fillFmt.setForeground(color_);
 
-    auto drawPass = [&](const QTextCharFormat &fmt) {
+    auto drawPass = [&](const QTextCharFormat &fmt, const QPointF &pos) {
       QTextLayout layout(text_, f);
       layout.setFormats({{0, static_cast<int>(text_.size()), fmt}});
       layout.beginLayout();
@@ -87,19 +99,58 @@ protected:
         line.setPosition(QPointF(0.0, 0.0));
       }
       layout.endLayout();
-      layout.draw(&p, origin);
+      layout.draw(&p, pos);
     };
 
-    drawPass(strokeFmt);
-    drawPass(fillFmt);
+    if (strokeWidth > 0.05 && strokeAlpha > 0) {
+      QColor stroke = strokeColorFor(color_);
+      stroke.setAlpha(strokeAlpha);
+      QTextCharFormat strokeFmt;
+      strokeFmt.setForeground(stroke);
+      strokeFmt.setTextOutline(QPen(stroke, strokeWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      drawPass(strokeFmt, origin);
+    } else if (!lightBackdrop) {
+      const int shadowAlpha = qRound(std::clamp(110.0 * (1.0 - bgOpacity_ * 0.75), 24.0, 110.0));
+      QTextCharFormat shadowFmt;
+      shadowFmt.setForeground(QColor(0, 0, 0, shadowAlpha));
+      drawPass(shadowFmt, origin + QPointF(0.0, 1.0));
+    }
+    drawPass(fillFmt, origin);
   }
 
 private:
   QString text_;
   QColor color_{0xF8, 0xFA, 0xFC};
+  QColor bgColor_{12, 15, 22};
+  qreal bgOpacity_ = 0.55;
 };
 
 namespace {
+constexpr qreal kOverlayCornerRadius = 12.0;
+
+QPainterPath buildRoundedCornerPath(const QRectF &r, qreal tl, qreal tr, qreal br, qreal bl) {
+  QPainterPath path;
+  path.moveTo(r.left() + tl, r.top());
+  path.lineTo(r.right() - tr, r.top());
+  if (tr > 0.0) {
+    path.arcTo(QRectF(r.right() - 2.0 * tr, r.top(), 2.0 * tr, 2.0 * tr), 90.0, -90.0);
+  }
+  path.lineTo(r.right(), r.bottom() - br);
+  if (br > 0.0) {
+    path.arcTo(QRectF(r.right() - 2.0 * br, r.bottom() - 2.0 * br, 2.0 * br, 2.0 * br), 0.0, -90.0);
+  }
+  path.lineTo(r.left() + bl, r.bottom());
+  if (bl > 0.0) {
+    path.arcTo(QRectF(r.left(), r.bottom() - 2.0 * bl, 2.0 * bl, 2.0 * bl), -90.0, -90.0);
+  }
+  path.lineTo(r.left(), r.top() + tl);
+  if (tl > 0.0) {
+    path.arcTo(QRectF(r.left(), r.top(), 2.0 * tl, 2.0 * tl), 180.0, -90.0);
+  }
+  path.closeSubpath();
+  return path;
+}
+
 const char *modeName(OverlayMode m) {
   switch (m) {
     case OverlayMode::Hidden: return "Hidden";
@@ -126,7 +177,7 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   setMouseTracking(true);
 
   auto *root = new QVBoxLayout(this);
-  root->setContentsMargins(6, 6, 6, 8);
+  root->setContentsMargins(6, 10, 6, 10);
   root->setSpacing(4);
 
   listView_ = new QListView(this);
@@ -158,22 +209,22 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   inputBar_->setVisible(false);
 
   auto *bottomBar = new QHBoxLayout(inputBar_);
-  bottomBar->setContentsMargins(12, 0, 12, 0);
+  bottomBar->setContentsMargins(14, 6, 14, 2);
   bottomBar->setSpacing(6);
 
   promptLabel_ = new OutlinedLabel(inputBar_);
   promptLabel_->setText(QStringLiteral(">"));
   promptLabel_->setBold(true);
-  promptLabel_->setColor(QColor(0x38, 0xBD, 0xF8));
+  promptLabel_->setColor(QColor(0x60, 0xA5, 0xFA));
 
   inputEdit_ = new QLineEdit(inputBar_);
   inputEdit_->setFrame(false);
   inputEdit_->setMaxLength(kMaxBodyCodePoints * 2); // UTF-16 safety cap; UCS-4 check enforced on send
-  auto *inputShadow = new QGraphicsDropShadowEffect(inputEdit_);
-  inputShadow->setBlurRadius(4.0);
-  inputShadow->setOffset(0.0, 1.0);
-  inputShadow->setColor(QColor(0, 0, 0, 240));
-  inputEdit_->setGraphicsEffect(inputShadow);
+  inputShadow_ = new QGraphicsDropShadowEffect(inputEdit_);
+  inputShadow_->setBlurRadius(3.0);
+  inputShadow_->setOffset(0.0, 1.0);
+  inputShadow_->setColor(QColor(0, 0, 0, 220));
+  inputEdit_->setGraphicsEffect(inputShadow_);
 
   bottomBar->addWidget(promptLabel_);
   bottomBar->addWidget(inputEdit_, 1);
@@ -225,6 +276,11 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   connect(model_, &QAbstractItemModel::rowsInserted, this, [this]() {
     if (stickToBottom_) scrollToBottomDeferred();
   });
+  connect(model_, &QAbstractItemModel::rowsRemoved, this, [this](const QModelIndex &, int first, int) {
+    if (first == 0 && model_->rowCount() > 0) {
+      listView_->doItemsLayout();
+    }
+  });
   connect(model_, &QAbstractItemModel::modelReset, this, [this]() {
     stickToBottom_ = true;
     scrollToBottomDeferred();
@@ -254,7 +310,13 @@ void OverlayWindow::applyConfig(const Config &cfg) {
   const bool layoutChanged = (currentLayout() != oldLayout);
   const bool currentlyVisible = previewMode_ ? previewVisible_ : state_.outputs().visible;
 
+  QColor bgColor(cfg_.bgColor.trimmed());
+  if (!bgColor.isValid()) {
+    bgColor = QColor(12, 15, 22);
+  }
   delegate_->setFontSizePt(cfg_.fontSizePt);
+  delegate_->setBackdrop(bgColor, cfg_.bgOpacity);
+  promptLabel_->setBackdrop(bgColor, cfg_.bgOpacity);
   QFont inputFont = inputEdit_->font();
   inputFont.setPointSize(cfg_.fontSizePt);
   inputEdit_->setFont(inputFont);
@@ -340,7 +402,8 @@ void OverlayWindow::paintEvent(QPaintEvent *) {
     awaitingFirstPaint_ = false;
     showTimer_.restart();
   }
-  int alpha = qRound(std::clamp(cfg_.bgOpacity, 0.0, 1.0) * 255.0);
+  const qreal clampedOpacity = std::clamp(cfg_.bgOpacity, 0.0, 1.0);
+  int alpha = qRound(clampedOpacity * 255.0);
 #ifdef Q_OS_MACOS
   if (alpha <= 0 && !previewMode_) {
     alpha = 1;
@@ -354,34 +417,83 @@ void OverlayWindow::paintEvent(QPaintEvent *) {
   }
   bg.setAlpha(alpha);
 
-  QPainter p(this);
-  p.setRenderHint(QPainter::Antialiasing, true);
-  p.fillRect(rect(), bg);
-  const int borderChannel = (bg.lightness() > 160) ? 0 : 255;
-  p.setPen(QColor(borderChannel, borderChannel, borderChannel, qMin(35, alpha)));
-
   const OverlayLayout layout = currentLayout();
   const bool isRight =
       (layout.corner == OverlayCorner::TopRight || layout.corner == OverlayCorner::BottomRight);
   const bool isBottom =
       (layout.corner == OverlayCorner::BottomLeft || layout.corner == OverlayCorner::BottomRight);
 
-  if (layout.marginY > 0) {
-    p.drawLine(0, 0, width() - 1, 0);
-    p.drawLine(0, height() - 1, width() - 1, height() - 1);
-  } else if (isBottom) {
-    p.drawLine(0, 0, width() - 1, 0);
-  } else {
-    p.drawLine(0, height() - 1, width() - 1, height() - 1);
+  const bool touchTop = (!isBottom && layout.marginY == 0);
+  const bool touchBottom = (isBottom && layout.marginY == 0);
+  const bool touchLeft = ((!isRight || layout.widthPercent >= 100) && layout.marginX == 0);
+  const bool touchRight = ((isRight || layout.widthPercent >= 100) && layout.marginX == 0);
+
+  const qreal maxR = std::min<qreal>(kOverlayCornerRadius, std::min(width(), height()) / 2.0);
+  const qreal rTL = (touchTop || touchLeft) ? 0.0 : maxR;
+  const qreal rTR = (touchTop || touchRight) ? 0.0 : maxR;
+  const qreal rBR = (touchBottom || touchRight) ? 0.0 : maxR;
+  const qreal rBL = (touchBottom || touchLeft) ? 0.0 : maxR;
+
+  QPainter p(this);
+  p.setRenderHint(QPainter::Antialiasing, true);
+
+  const QRectF fullRect(rect());
+  const QPainterPath fillPath = buildRoundedCornerPath(fullRect, rTL, rTR, rBR, rBL);
+
+  QColor topBg = (bg.lightness() > 160) ? bg.lighter(104) : bg.lighter(115);
+  topBg.setAlpha(alpha);
+  QLinearGradient sheen(fullRect.topLeft(), fullRect.bottomLeft());
+  sheen.setColorAt(0.0, topBg);
+  sheen.setColorAt(0.45, bg);
+  sheen.setColorAt(1.0, bg);
+  p.fillPath(fillPath, sheen);
+
+  const bool isLight = (bg.lightness() > 160);
+  const int borderChannel = isLight ? 0 : 255;
+  const int borderAlpha = qMin(isLight ? 36 : 30, qRound((isLight ? 38.0 : 34.0) * clampedOpacity));
+  if (borderAlpha <= 0) return;
+
+  p.setPen(QPen(QColor(borderChannel, borderChannel, borderChannel, borderAlpha), 1.0));
+  const QRectF br = fullRect.adjusted(0.5, 0.5, -0.5, -0.5);
+  if (!touchTop && !touchBottom && !touchLeft && !touchRight) {
+    p.drawPath(buildRoundedCornerPath(br, rTL, rTR, rBR, rBL));
+    return;
   }
 
-  if (layout.marginX > 0) {
-    p.drawLine(0, 0, 0, height() - 1);
-    p.drawLine(width() - 1, 0, width() - 1, height() - 1);
-  } else if (layout.widthPercent < 100) {
-    const int x = isRight ? 0 : (width() - 1);
-    p.drawLine(x, 0, x, height() - 1);
+  QPainterPath edgePath;
+  if (!touchTop) {
+    edgePath.moveTo(br.left() + rTL, br.top());
+    edgePath.lineTo(br.right() - rTR, br.top());
   }
+  if (rTR > 0.0) {
+    edgePath.moveTo(br.right() - rTR, br.top());
+    edgePath.arcTo(QRectF(br.right() - 2.0 * rTR, br.top(), 2.0 * rTR, 2.0 * rTR), 90.0, -90.0);
+  }
+  if (!touchRight) {
+    edgePath.moveTo(br.right(), br.top() + rTR);
+    edgePath.lineTo(br.right(), br.bottom() - rBR);
+  }
+  if (rBR > 0.0) {
+    edgePath.moveTo(br.right(), br.bottom() - rBR);
+    edgePath.arcTo(QRectF(br.right() - 2.0 * rBR, br.bottom() - 2.0 * rBR, 2.0 * rBR, 2.0 * rBR), 0.0, -90.0);
+  }
+  if (!touchBottom) {
+    edgePath.moveTo(br.right() - rBR, br.bottom());
+    edgePath.lineTo(br.left() + rBL, br.bottom());
+  }
+  if (rBL > 0.0) {
+    edgePath.moveTo(br.left() + rBL, br.bottom());
+    edgePath.arcTo(QRectF(br.left(), br.bottom() - 2.0 * rBL, 2.0 * rBL, 2.0 * rBL), -90.0, -90.0);
+  }
+  if (!touchLeft) {
+    edgePath.moveTo(br.left(), br.bottom() - rBL);
+    edgePath.lineTo(br.left(), br.top() + rTL);
+  }
+  if (rTL > 0.0) {
+    edgePath.moveTo(br.left(), br.top() + rTL);
+    edgePath.arcTo(QRectF(br.left(), br.top(), 2.0 * rTL, 2.0 * rTL), 180.0, -90.0);
+  }
+  p.drawPath(edgePath);
 }
 
 void OverlayWindow::keyPressEvent(QKeyEvent *event) {
@@ -637,15 +749,28 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
     scrollToBottomDeferred();
   }
 
+  QColor bg(cfg_.bgColor.trimmed());
+  if (!bg.isValid()) {
+    bg = QColor(12, 15, 22);
+  }
+  const bool lightBackdrop = (cfg_.bgOpacity >= 0.45 && bg.lightness() > 160);
+  if (inputShadow_) {
+    inputShadow_->setEnabled(cfg_.bgOpacity < 0.35);
+  }
+
   if (out.wantsKeyboard) {
     if (keyboardChanged || visibilityChanged || (focusRequested && !isActiveWindow())) {
       platform_->setKeyboardFocus(this, true);
       activateWindow();
     }
-    promptLabel_->setColor(QColor(0x38, 0xBD, 0xF8));
-    inputEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit { color: #F8FAFC; background: transparent; border: none; padding: 0px;"
-        " selection-background-color: rgba(56, 189, 248, 120); }"));
+    promptLabel_->setColor(lightBackdrop ? QColor(0x25, 0x63, 0xEB) : QColor(0x60, 0xA5, 0xFA));
+    inputEdit_->setStyleSheet(lightBackdrop
+        ? QStringLiteral(
+              "QLineEdit { color: #0F172A; background: transparent; border: none; padding: 0px;"
+              " selection-background-color: rgba(37, 99, 235, 90); }")
+        : QStringLiteral(
+              "QLineEdit { color: #E4E4E7; background: transparent; border: none; padding: 0px;"
+              " selection-background-color: rgba(96, 165, 250, 110); }"));
     if ((keyboardChanged || visibilityChanged || focusRequested || isActiveWindow()) &&
         !inputEdit_->hasFocus()) {
       inputEdit_->setFocus(Qt::OtherFocusReason);
@@ -655,9 +780,12 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
     if (keyboardChanged || visibilityChanged) {
       platform_->setKeyboardFocus(this, false);
     }
-    promptLabel_->setColor(QColor(0x94, 0xA3, 0xB8));
-    inputEdit_->setStyleSheet(QStringLiteral(
-        "QLineEdit { color: rgba(248, 250, 252, 175); background: transparent; border: none; padding: 0px; }"));
+    promptLabel_->setColor(lightBackdrop ? QColor(0x64, 0x74, 0x8B) : QColor(0x71, 0x71, 0x7A));
+    inputEdit_->setStyleSheet(lightBackdrop
+        ? QStringLiteral(
+              "QLineEdit { color: rgba(15, 23, 42, 185); background: transparent; border: none; padding: 0px; }")
+        : QStringLiteral(
+              "QLineEdit { color: rgba(228, 228, 231, 175); background: transparent; border: none; padding: 0px; }"));
   }
 
   if (out.runFadeTimer) {
