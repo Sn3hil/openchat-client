@@ -5,10 +5,95 @@
 #import <Carbon/Carbon.h>
 #include <QGuiApplication>
 #include <QKeySequence>
+#include <QMetaObject>
 #include <QWidget>
 #include <QtMath>
 #include <algorithm>
 #include <unistd.h>
+#include <utility>
+
+@interface OpenChatHoverTracker : NSObject {
+  std::function<void(bool)> callback_;
+  NSTrackingArea *trackingArea_;
+  NSView *attachedView_;
+}
+- (instancetype)initWithCallback:(std::function<void(bool)>)cb;
+- (void)installOnView:(NSView *)view assumeInside:(BOOL)assumeInside;
+- (void)removeTrackingArea;
+- (BOOL)hasTrackingArea;
+- (void)detach;
+@end
+
+@implementation OpenChatHoverTracker
+- (instancetype)initWithCallback:(std::function<void(bool)>)cb {
+  self = [super init];
+  if (self) {
+    callback_ = std::move(cb);
+    trackingArea_ = nil;
+    attachedView_ = nil;
+  }
+  return self;
+}
+
+- (void)dealloc {
+  [self removeTrackingArea];
+  [super dealloc];
+}
+
+- (void)installOnView:(NSView *)view assumeInside:(BOOL)assumeInside {
+  [self removeTrackingArea];
+  if (!view) return;
+  NSTrackingAreaOptions opts = NSTrackingMouseEnteredAndExited |
+                               NSTrackingActiveAlways |
+                               NSTrackingInVisibleRect;
+  if (assumeInside) {
+    opts |= NSTrackingAssumeInside;
+  }
+  trackingArea_ = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+                                               options:opts
+                                                 owner:self
+                                              userInfo:nil];
+  attachedView_ = [view retain];
+  [view addTrackingArea:trackingArea_];
+}
+
+- (void)removeTrackingArea {
+  if (trackingArea_) {
+    if (attachedView_) {
+      [attachedView_ removeTrackingArea:trackingArea_];
+    }
+    [trackingArea_ release];
+    trackingArea_ = nil;
+  }
+  if (attachedView_) {
+    [attachedView_ release];
+    attachedView_ = nil;
+  }
+}
+
+- (BOOL)hasTrackingArea {
+  return trackingArea_ != nil;
+}
+
+- (void)detach {
+  [self removeTrackingArea];
+  callback_ = nullptr;
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+  if (!callback_ || !trackingArea_ || event.trackingArea != trackingArea_) {
+    return;
+  }
+  callback_(true);
+}
+
+- (void)mouseExited:(NSEvent *)event {
+  if (!callback_ || !trackingArea_ || event.trackingArea != trackingArea_) {
+    return;
+  }
+  callback_(false);
+}
+@end
 
 namespace openchat {
 
@@ -205,7 +290,20 @@ NSRect frameForLayout(const NSRect f, const OverlayLayout &layout) {
 
 class MacOverlay final : public PlatformOverlay {
 public:
-  ~MacOverlay() override { unregisterGlobalHotkey(); }
+  ~MacOverlay() override {
+    unregisterGlobalHotkey();
+    if (hoverTracker_) {
+      [hoverTracker_ detach];
+      [hoverTracker_ release];
+      hoverTracker_ = nil;
+    }
+  }
+
+  void setHoverCallback(std::function<void(bool inside)> onHoverChanged) override {
+    hoverCb_ = std::move(onHoverChanged);
+  }
+
+  bool handlesNativeHover() const override { return true; }
 
   void configure(QWidget *w, const OverlayLayout &layout) override {
     w->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint);
@@ -215,9 +313,15 @@ public:
       const NSRect target = frameForLayout(screen.frame, layout);
       w->resize(qRound(target.size.width), qRound(target.size.height));
     }
+    interactive_ = false;
     if (NSPanel *p = panelFor(w)) {
       applyPanelAttributes(p, false);
       p.ignoresMouseEvents = YES;
+    }
+    if (!hoverTracker_) {
+      hoverTracker_ = [[OpenChatHoverTracker alloc] initWithCallback:[this](bool inside) {
+        handleNativeHover(inside);
+      }];
     }
   }
 
@@ -225,6 +329,9 @@ public:
     NSPanel *p = panelFor(w);
     if (!visible) {
       wantsFocus_ = false;
+      hovering_ = false;
+      ignoreEnterUntilExit_ = false;
+      if (hoverTracker_) [hoverTracker_ removeTrackingArea];
       if (p) {
         p.ignoresMouseEvents = YES;
         applyPanelAttributes(p, false);
@@ -234,16 +341,27 @@ public:
       restorePrevFrontApp();
       return;
     }
+    const bool wasVisible = w->isVisible();
     capturePrevFrontApp();
+    if (hoverTracker_) [hoverTracker_ removeTrackingArea];
     NSScreen *screen = focusedScreen();
     NSRect target = NSZeroRect;
     if (screen) {
       target = frameForLayout(screen.frame, layout);
       w->setFixedSize(qRound(target.size.width), qRound(target.size.height));
+      if (NSScreen *primary = [[NSScreen screens] firstObject]) {
+        const int qtX = qRound(target.origin.x);
+        const int qtY = qRound(primary.frame.size.height - NSMaxY(target));
+        w->move(qtX, qtY);
+      }
       if (p) [p setFrame:target display:NO];
+    }
+    if (p) {
+      p.ignoresMouseEvents = !interactive_;
     }
     w->show();
     if (p) {
+      p.ignoresMouseEvents = !interactive_;
       applyPanelAttributes(p, wantsFocus_);
       if (screen) [p setFrame:target display:YES];
       if (wantsFocus_) {
@@ -251,11 +369,23 @@ public:
       } else {
         [p orderFrontRegardless];
       }
+      if (interactive_) {
+        syncTrackingArea(w, p, !wasVisible);
+      }
     }
   }
 
   void setInteractive(QWidget *w, bool interactive) override {
-    if (NSPanel *p = panelFor(w)) p.ignoresMouseEvents = !interactive;
+    interactive_ = interactive;
+    NSPanel *p = panelFor(w);
+    if (p) p.ignoresMouseEvents = !interactive;
+    if (!interactive) {
+      hovering_ = false;
+      ignoreEnterUntilExit_ = false;
+      if (hoverTracker_) [hoverTracker_ removeTrackingArea];
+    } else if (w->isVisible() && p && hoverTracker_ && ![hoverTracker_ hasTrackingArea]) {
+      syncTrackingArea(w, p, true);
+    }
   }
 
   void setKeyboardFocus(QWidget *w, bool wantFocus) override {
@@ -277,9 +407,15 @@ public:
       applyPanelAttributes(p, false);
       if (w->isVisible()) {
         if ([p isKeyWindow]) {
+          if (hoverTracker_) [hoverTracker_ removeTrackingArea];
           [p orderOut:nil];
+          [p orderFrontRegardless];
+          if (interactive_) {
+            syncTrackingArea(w, p, false);
+          }
+        } else {
+          [p orderFrontRegardless];
         }
-        [p orderFrontRegardless];
       }
       restorePrevFrontApp();
     }
@@ -340,7 +476,63 @@ private:
     }
   }
 
+  void syncTrackingArea(QWidget *w, NSPanel *p, bool isOpening) {
+    if (!p || !hoverTracker_) return;
+    const BOOL cursorInside = NSPointInRect([NSEvent mouseLocation], [p frame]);
+    if (isOpening) {
+      hovering_ = false;
+      ignoreEnterUntilExit_ = cursorInside;
+    } else if (hovering_ && !cursorInside) {
+      hovering_ = false;
+      ignoreEnterUntilExit_ = false;
+      if (hoverCb_) {
+        QMetaObject::invokeMethod(
+            w, [cb = hoverCb_]() { if (cb) cb(false); }, Qt::QueuedConnection);
+      }
+    } else if (!hovering_ && cursorInside) {
+      ignoreEnterUntilExit_ = true;
+    }
+    [hoverTracker_ installOnView:[p contentView]
+                    assumeInside:(hovering_ || ignoreEnterUntilExit_)];
+  }
+
+  void handleNativeHover(bool inside) {
+    if (inside) {
+      if (!interactive_ || ignoreEnterUntilExit_) {
+        logMsg(QStringLiteral("hover"),
+               QStringLiteral("macOS ignoring Enter (interactive=%1 ignoreUntilExit=%2)")
+                   .arg(interactive_)
+                   .arg(ignoreEnterUntilExit_));
+        return;
+      }
+      if (!hovering_) {
+        hovering_ = true;
+        logMsg(QStringLiteral("hover"), QStringLiteral("macOS native mouseEntered"));
+        if (hoverCb_) hoverCb_(true);
+      }
+    } else {
+      const bool wasHovering = hovering_;
+      const bool wasIgnored = ignoreEnterUntilExit_;
+      hovering_ = false;
+      ignoreEnterUntilExit_ = false;
+      if (wasHovering || wasIgnored) {
+        logMsg(QStringLiteral("hover"),
+               QStringLiteral("macOS native mouseExited (wasHovering=%1 wasIgnored=%2)")
+                   .arg(wasHovering)
+                   .arg(wasIgnored));
+      }
+      if (wasHovering && hoverCb_) {
+        hoverCb_(false);
+      }
+    }
+  }
+
+  std::function<void(bool)> hoverCb_;
+  OpenChatHoverTracker *hoverTracker_ = nil;
   bool wantsFocus_ = false;
+  bool interactive_ = false;
+  bool hovering_ = false;
+  bool ignoreEnterUntilExit_ = false;
   pid_t prevFrontPid_ = 0;
 };
 

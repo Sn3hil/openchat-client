@@ -235,6 +235,7 @@ OverlayWindow::OverlayWindow(SessionModel *model,
     connect(client_, &ChatClient::fatalErrorReceived, this, &OverlayWindow::onFatalError);
   }
 
+  platform_->setHoverCallback([this](bool inside) { onPlatformHoverChanged(inside); });
   platform_->configure(this, currentLayout());
   applyConfig(cfg_);
   syncPlatformState();
@@ -335,7 +336,16 @@ OverlayLayout OverlayWindow::currentLayout() const {
 }
 
 void OverlayWindow::paintEvent(QPaintEvent *) {
-  const int alpha = qRound(std::clamp(cfg_.bgOpacity, 0.0, 1.0) * 255.0);
+  if (awaitingFirstPaint_) {
+    awaitingFirstPaint_ = false;
+    showTimer_.restart();
+  }
+  int alpha = qRound(std::clamp(cfg_.bgOpacity, 0.0, 1.0) * 255.0);
+#ifdef Q_OS_MACOS
+  if (alpha <= 0 && !previewMode_) {
+    alpha = 1;
+  }
+#endif
   if (alpha <= 0) return;
 
   QColor bg(cfg_.bgColor.trimmed());
@@ -394,19 +404,22 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
   }
   const auto t = event->type();
   if (t == QEvent::Enter) {
-    if (watched == this) {
+    if (watched == this && !platform_->handlesNativeHover()) {
       if (ignoreHoverUntilLeave_) {
         logMsg(QStringLiteral("hover"),
                QStringLiteral("ignoring Enter (cursor was already over overlay on appear)"));
         return QWidget::eventFilter(watched, event);
       }
       if (QGuiApplication::platformName().contains(QLatin1String("wayland")) &&
-          showTimer_.isValid() && showTimer_.elapsed() < 100) {
+          mapGraceActive_ &&
+          (awaitingFirstPaint_ || (showTimer_.isValid() && showTimer_.elapsed() < 100))) {
         ignoreHoverUntilLeave_ = true;
+        mapGraceActive_ = false;
         logMsg(QStringLiteral("hover"),
                QStringLiteral("ignoring initial Wayland Enter on surface map"));
         return QWidget::eventFilter(watched, event);
       }
+      mapGraceActive_ = false;
       logMsg(QStringLiteral("hover"),
              QStringLiteral("Enter on OverlayWindow spont=%1 mode=%2")
                  .arg(event->spontaneous())
@@ -419,12 +432,13 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
   } else if (t == QEvent::Wheel) {
     refreshFadeTimer();
   } else if (t == QEvent::Leave) {
-    if (watched == this) {
+    if (watched == this && !platform_->handlesNativeHover()) {
       logMsg(QStringLiteral("hover"),
              QStringLiteral("Leave on OverlayWindow spont=%1 mode=%2")
                  .arg(event->spontaneous())
                  .arg(QLatin1String(modeName(state_.mode()))));
       ignoreHoverUntilLeave_ = false;
+      mapGraceActive_ = false;
       if (state_.hovering() || state_.hoverSuppressed()) {
         state_.onHoverChanged(false);
         syncPlatformState();
@@ -544,14 +558,24 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
              .arg(out.runFadeTimer)
              .arg(restartFade));
 
+  const bool isWayland = QGuiApplication::platformName().contains(QLatin1String("wayland"));
+  const bool usesQtHover = !platform_->handlesNativeHover();
   const bool visibilityChanged = (out.visible != lastVisible_);
   if (visibilityChanged) {
     if (out.visible) {
-      // Ignore any synchronous Enter dispatched inside setVisibleAndPosition while mapping.
-      ignoreHoverUntilLeave_ = true;
-      showTimer_.start();
+      if (usesQtHover) {
+        // On X11/offscreen, ignore any synchronous Enter dispatched inside setVisibleAndPosition
+        // while mapping; on Wayland, wait for the map-grace window after first paint rather than
+        // querying QCursor::pos() (which is stale / (0, 0) on Wayland).
+        ignoreHoverUntilLeave_ = !isWayland;
+        awaitingFirstPaint_ = isWayland;
+        mapGraceActive_ = isWayland;
+        showTimer_.start();
+      }
     } else {
       ignoreHoverUntilLeave_ = false;
+      awaitingFirstPaint_ = false;
+      mapGraceActive_ = false;
       showTimer_.invalidate();
     }
   }
@@ -563,6 +587,18 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
     inputBar_->setVisible(showInput);
   }
 
+  auto applyInteractive = [&]() {
+    if (out.interactive != lastInteractive_) {
+      logMsg(QStringLiteral("layer"), QStringLiteral("INTERACTIVE -> %1").arg(out.interactive));
+      lastInteractive_ = out.interactive;
+    }
+    platform_->setInteractive(this, out.interactive);
+  };
+
+  if (out.visible) {
+    applyInteractive();
+  }
+
   if (visibilityChanged || (out.visible && forceReposition)) {
     logMsg(QStringLiteral("layer"),
            QStringLiteral("LAYER VISIBLE -> %1 (forceReposition=%2)")
@@ -570,16 +606,21 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
                .arg(forceReposition));
     platform_->setVisibleAndPosition(this, out.visible, currentLayout());
     lastVisible_ = out.visible;
-    if (visibilityChanged && out.visible) {
-      ignoreHoverUntilLeave_ = rect().contains(mapFromGlobal(QCursor::pos()));
+    if (out.visible && usesQtHover) {
+      if (!isWayland) {
+        if (visibilityChanged || !state_.hovering()) {
+          ignoreHoverUntilLeave_ = rect().contains(mapFromGlobal(QCursor::pos()));
+        }
+      } else if (!visibilityChanged && forceReposition && !state_.hovering()) {
+        mapGraceActive_ = true;
+        showTimer_.restart();
+      }
     }
   }
 
-  if (out.interactive != lastInteractive_) {
-    logMsg(QStringLiteral("layer"), QStringLiteral("INTERACTIVE -> %1").arg(out.interactive));
-    lastInteractive_ = out.interactive;
+  if (!out.visible) {
+    applyInteractive();
   }
-  platform_->setInteractive(this, out.interactive);
 
   const bool keyboardChanged = (out.wantsKeyboard != lastWantsKeyboard_);
   if (keyboardChanged) {
@@ -671,6 +712,19 @@ void OverlayWindow::refreshFadeTimer() {
   if (state_.outputs().runFadeTimer) {
     fadeTimer_.start(cfg_.fadeTimeoutMs);
   }
+}
+
+void OverlayWindow::onPlatformHoverChanged(bool inside) {
+  if (previewMode_ || !state_.outputs().visible) return;
+  if (state_.hovering() == inside && !(!inside && state_.hoverSuppressed())) {
+    return;
+  }
+  logMsg(QStringLiteral("hover"),
+         QStringLiteral("platform hover -> %1 mode=%2")
+             .arg(inside)
+             .arg(QLatin1String(modeName(state_.mode()))));
+  state_.onHoverChanged(inside);
+  syncPlatformState();
 }
 
 } // namespace openchat

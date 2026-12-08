@@ -62,6 +62,7 @@ private:
   void scrollToBottomNow();
   void scrollToBottomDeferred();
   void refreshFadeTimer();
+  void onPlatformHoverChanged(bool inside);
 
   SessionModel *model_ = nullptr;
   ChatClient *client_ = nullptr;
@@ -87,6 +88,8 @@ private:
   bool previewMode_ = false;
   bool previewVisible_ = false;
   bool ignoreHoverUntilLeave_ = false;
+  bool awaitingFirstPaint_ = false;
+  bool mapGraceActive_ = false;
   QElapsedTimer showTimer_;
 };
 

@@ -98,6 +98,40 @@ private slots:
     QCOMPARE(sm.mode(), OverlayMode::Hidden);
     QVERIFY(!sm.hovering());
   }
+
+  void hover_dismisses_fade_across_modes_until_leave() {
+    OverlayStateMachine sm;
+    sm.onToggleHotkey();
+    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QVERIFY(sm.outputs().runFadeTimer);
+
+    sm.onHoverChanged(true);
+    QVERIFY(!sm.outputs().runFadeTimer);
+    sm.onFadeTimerExpired();
+    QCOMPARE(sm.mode(), OverlayMode::Composing);
+    QVERIFY(sm.outputs().visible);
+
+    // Unfocusing after send while hovering keeps hover active and fade paused.
+    sm.onMessageSent(true);
+    QCOMPARE(sm.mode(), OverlayMode::Peeking);
+    QVERIFY(sm.hovering());
+    QVERIFY(!sm.outputs().runFadeTimer);
+    sm.onFadeTimerExpired();
+    QCOMPARE(sm.mode(), OverlayMode::Peeking);
+
+    // Leave starts fade; re-entering before expiry dismisses fade again.
+    sm.onHoverChanged(false);
+    QVERIFY(sm.outputs().runFadeTimer);
+    sm.onHoverChanged(true);
+    QVERIFY(!sm.outputs().runFadeTimer);
+    sm.onFadeTimerExpired();
+    QCOMPARE(sm.mode(), OverlayMode::Peeking);
+
+    sm.onHoverChanged(false);
+    QVERIFY(sm.outputs().runFadeTimer);
+    sm.onFadeTimerExpired();
+    QCOMPARE(sm.mode(), OverlayMode::Hidden);
+  }
 };
 
 QTEST_MAIN(TestOverlayState)
