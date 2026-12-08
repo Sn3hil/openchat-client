@@ -4,3 +4,4 @@ result-*
 *.user
 .DS_Store
 docs/
+.cache/

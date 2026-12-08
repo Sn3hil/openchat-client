@@ -55,8 +55,11 @@ private slots:
 
 private:
   OverlayLayout currentLayout() const;
-  void syncPlatformState(bool restartFade = false, bool forceReposition = false);
+  void syncPlatformState(bool restartFade = false,
+                         bool forceReposition = false,
+                         bool focusRequested = false);
   void showNotice(const QString &text);
+  void scrollToBottomNow();
   void scrollToBottomDeferred();
   void refreshFadeTimer();
 
@@ -75,7 +78,8 @@ private:
 
   QTimer fadeTimer_;
   QTimer noticeTimer_;
-  bool wasAtBottom_ = true;
+  bool stickToBottom_ = true;
+  bool autoScrolling_ = false;
   bool lastVisible_ = false;
   bool lastInteractive_ = false;
   bool lastWantsKeyboard_ = false;

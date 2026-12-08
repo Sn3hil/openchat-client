@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollBar>
@@ -169,7 +170,84 @@ private slots:
     QVERIFY(!listView->verticalScrollBar()->isVisible());
   }
 
-  void incoming_event_focuses_input_and_fades_out() {
+  void incoming_message_scrolls_to_latest_accounting_for_input_bar() {
+    SessionModel model(100);
+    for (int i = 1; i <= 40; ++i) {
+      model.appendEvent({i, 1000 + i * 1000, QStringLiteral("msg"), QStringLiteral("alex"),
+                         QStringLiteral("scrollable message #%1").arg(i)});
+    }
+
+    Config cfg;
+    cfg.widthPercent = 50;
+    cfg.heightPercent = 20;
+    cfg.fontSizePt = 12;
+
+    OverlayWindow overlay(&model, nullptr, cfg);
+    auto *listView = overlay.findChild<QListView *>(QStringLiteral("ListView"));
+    auto *inputBar = overlay.findChild<QWidget *>(QStringLiteral("InputBar"));
+    QVERIFY(listView != nullptr);
+    QVERIFY(inputBar != nullptr);
+    auto *bar = listView->verticalScrollBar();
+
+    auto verifyLastItemVisible = [&]() {
+      const QModelIndex last = model.index(model.rowCount() - 1);
+      const QRect itemRect = listView->visualRect(last);
+      const QRect vpRect = listView->viewport()->rect();
+      return itemRect.isValid() && itemRect.top() >= 0 && itemRect.bottom() <= vpRect.bottom();
+    };
+
+    // Incoming event while Hidden shows overlay scrolled to the bottom without input bar.
+    overlay.onIncomingEvent();
+    QTRY_VERIFY(overlay.isVisible());
+    QVERIFY(!inputBar->isVisible());
+    QTRY_VERIFY(bar->maximum() > 0);
+    QTRY_COMPARE(bar->value(), bar->maximum());
+    QTRY_VERIFY(verifyLastItemVisible());
+    const int heightWithoutInput = listView->height();
+
+    // Toggling the input box shrinks listView; scroll position must advance to account for it.
+    overlay.onToggle();
+    QVERIFY(inputBar->isVisible());
+    QTRY_VERIFY(listView->height() < heightWithoutInput);
+    QTRY_COMPARE(bar->value(), bar->maximum());
+    QTRY_VERIFY(verifyLastItemVisible());
+
+    // Appending an incoming message while inputBar is visible must scroll to the new message.
+    model.appendEvent({41, 41000, QStringLiteral("msg"), QStringLiteral("sam"),
+                       QStringLiteral("latest incoming message while composing")});
+    overlay.onIncomingEvent();
+    QTRY_COMPARE(bar->value(), bar->maximum());
+    QTRY_VERIFY(verifyLastItemVisible());
+
+    // Even if user wheeled up manually, a newly received message scrolls to the latest message.
+    const QPointF center(listView->viewport()->width() / 2.0, listView->viewport()->height() / 2.0);
+    QWheelEvent wheelUp(center, listView->viewport()->mapToGlobal(center), QPoint(0, 0),
+                        QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(listView->viewport(), &wheelUp);
+    QVERIFY(bar->value() < bar->maximum());
+
+    model.appendEvent({42, 42000, QStringLiteral("msg"), QStringLiteral("sam"),
+                       QStringLiteral("newest message after scroll up")});
+    overlay.onIncomingEvent();
+    QTRY_COMPARE(bar->value(), bar->maximum());
+    QTRY_VERIFY(verifyLastItemVisible());
+
+    // Opening directly into Composing from Hidden also accounts for inputBar height.
+    overlay.onHide();
+    QTRY_VERIFY(!overlay.isVisible());
+    overlay.onToggle();
+    QTRY_VERIFY(overlay.isVisible());
+    QVERIFY(inputBar->isVisible());
+    QTRY_COMPARE(bar->value(), bar->maximum());
+
+    model.appendEvent({43, 43000, QStringLiteral("msg"), QStringLiteral("alex"),
+                       QStringLiteral("message after hidden->composing toggle")});
+    overlay.onIncomingEvent();
+    QTRY_COMPARE(bar->value(), bar->maximum());
+    QTRY_VERIFY(verifyLastItemVisible());
+  }
+
+  void incoming_event_peeks_without_stealing_focus_and_fades_out() {
     QWidget otherApp;
     otherApp.resize(200, 120);
     otherApp.show();
@@ -190,12 +268,14 @@ private slots:
 
     overlay.onIncomingEvent();
     QTRY_VERIFY(overlay.isVisible());
-    QVERIFY(!overlay.testAttribute(Qt::WA_ShowWithoutActivating));
+    QVERIFY(overlay.testAttribute(Qt::WA_ShowWithoutActivating));
+    QVERIFY(otherApp.isActiveWindow());
+    QVERIFY(!overlay.isActiveWindow());
 
     auto *inputEdit = overlay.findChild<QLineEdit *>(QStringLiteral("InputEdit"));
     QVERIFY(inputEdit != nullptr);
-    QVERIFY(inputEdit->isVisible());
-    QTRY_VERIFY(inputEdit->hasFocus());
+    QVERIFY(!inputEdit->isVisible());
+    QVERIFY(!inputEdit->hasFocus());
     QVERIFY(overlay.isFadeTimerActive());
 
     // Synthetic Enter at the unchanged cursor position must not stop the fade timer.
@@ -203,30 +283,30 @@ private slots:
     QEnterEvent stationaryEnter(localCursor, localCursor, QCursor::pos());
     QCoreApplication::sendEvent(&overlay, &stationaryEnter);
     QVERIFY(overlay.isFadeTimerActive());
-
-    // Typing resets the fade timer and delivers keystrokes into InputEdit.
-    QTest::qWait(80);
-    QTest::keyClick(inputEdit, Qt::Key_H);
-    QTest::keyClick(inputEdit, Qt::Key_I);
-    QCOMPARE(inputEdit->text(), QStringLiteral("hi"));
-    QVERIFY(overlay.isVisible());
-    QVERIFY(overlay.isFadeTimerActive());
+    QVERIFY(otherApp.isActiveWindow());
 
     // After fadeTimeoutMs of inactivity, the overlay fades away automatically.
     QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
     QVERIFY(!overlay.isFadeTimerActive());
+    QVERIFY(!overlay.isActiveWindow());
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      QVERIFY(otherApp.isActiveWindow());
+    } else {
+      // Qt's offscreen QPA clears the active window whenever any top-level widget hides.
+      otherApp.activateWindow();
+      QVERIFY(QTest::qWaitForWindowActive(&otherApp));
+    }
 
-    // Simulate OS restoring focus to the other app while overlay is hidden.
-    otherApp.activateWindow();
-    QVERIFY(QTest::qWaitForWindowActive(&otherApp));
-
-    // Re-appearing on a subsequent message takes focus back from otherApp and starts the fade timer.
+    // Re-appearing on a subsequent message also must not steal focus from otherApp.
     overlay.onIncomingEvent();
     QTRY_VERIFY(overlay.isVisible());
     QVERIFY(overlay.isFadeTimerActive());
-    QTRY_VERIFY(inputEdit->hasFocus());
+    QVERIFY(otherApp.isActiveWindow());
+    QVERIFY(!overlay.isActiveWindow());
+    QVERIFY(!inputEdit->hasFocus());
 
-    // Moving the cursor out (Leave) then back in (Enter) cancels auto-fade until Leave.
+    // Moving the cursor out (Leave) then back in (Enter) cancels auto-fade and reveals the
+    // input bar visually, still without stealing keyboard focus until clicked.
     QEvent leaveEv(QEvent::Leave);
     QCoreApplication::sendEvent(&overlay, &leaveEv);
     QVERIFY(overlay.isFadeTimerActive());
@@ -234,6 +314,9 @@ private slots:
     QEnterEvent realEnter(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10));
     QCoreApplication::sendEvent(&overlay, &realEnter);
     QVERIFY(!overlay.isFadeTimerActive());
+    QVERIFY(inputEdit->isVisible());
+    QVERIFY(!inputEdit->hasFocus());
+    QVERIFY(otherApp.isActiveWindow());
 
     QTest::qWait(220);
     QVERIFY(overlay.isVisible());
@@ -242,6 +325,88 @@ private slots:
     QCoreApplication::sendEvent(&overlay, &exitEv);
     QVERIFY(overlay.isFadeTimerActive());
     QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
+  }
+
+  void user_actions_focus_input_and_incoming_never_steals_back() {
+    QWidget otherApp;
+    otherApp.resize(200, 120);
+    otherApp.show();
+    otherApp.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&otherApp));
+
+    SessionModel model(100);
+    model.appendEvent({1, 1000, QStringLiteral("msg"), QStringLiteral("alex"),
+                       QStringLiteral("user action focus check")});
+
+    Config cfg;
+    cfg.widthPercent = 60;
+    cfg.heightPercent = 30;
+    cfg.fadeTimeoutMs = 150;
+
+    OverlayWindow overlay(&model, nullptr, cfg);
+    auto *inputEdit = overlay.findChild<QLineEdit *>(QStringLiteral("InputEdit"));
+    QVERIFY(inputEdit != nullptr);
+
+    // Toggling from Hidden focuses InputEdit and accepts keystrokes.
+    overlay.onToggle();
+    QTRY_VERIFY(overlay.isVisible());
+    QVERIFY(!overlay.testAttribute(Qt::WA_ShowWithoutActivating));
+    QVERIFY(inputEdit->isVisible());
+    QTRY_VERIFY(inputEdit->hasFocus());
+    QVERIFY(overlay.isFadeTimerActive());
+
+    QTest::qWait(80);
+    QTest::keyClick(inputEdit, Qt::Key_H);
+    QTest::keyClick(inputEdit, Qt::Key_I);
+    QCOMPARE(inputEdit->text(), QStringLiteral("hi"));
+    QVERIFY(overlay.isVisible());
+    QVERIFY(overlay.isFadeTimerActive());
+
+    // Even if user switches focus back to another app while overlay is still visible in
+    // Composing mode, an incoming event must NOT steal keyboard focus back.
+    otherApp.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&otherApp));
+    overlay.onIncomingEvent();
+    QVERIFY(otherApp.isActiveWindow());
+    QVERIFY(!overlay.isActiveWindow());
+    QVERIFY(!inputEdit->hasFocus());
+
+    // Explicit user show command DOES take focus back.
+    overlay.onShow();
+    QTRY_VERIFY(inputEdit->hasFocus());
+
+    // Fade out and verify toggling while Peeking (opened by incoming event) focuses InputEdit.
+    QTRY_VERIFY_WITH_TIMEOUT(!overlay.isVisible(), 1000);
+    otherApp.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&otherApp));
+
+    overlay.onIncomingEvent();
+    QTRY_VERIFY(overlay.isVisible());
+    QVERIFY(otherApp.isActiveWindow());
+    QVERIFY(!inputEdit->hasFocus());
+
+    overlay.onToggle();
+    QTRY_VERIFY(inputEdit->hasFocus());
+
+    // Hide, peek again, hover, and click input box to focus.
+    overlay.onHide();
+    QTRY_VERIFY(!overlay.isVisible());
+    otherApp.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&otherApp));
+
+    overlay.onIncomingEvent();
+    QTRY_VERIFY(overlay.isVisible());
+    QEvent leaveEv(QEvent::Leave);
+    QCoreApplication::sendEvent(&overlay, &leaveEv);
+    QEnterEvent realEnter(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10));
+    QCoreApplication::sendEvent(&overlay, &realEnter);
+    QVERIFY(inputEdit->isVisible());
+    QVERIFY(!inputEdit->hasFocus());
+
+    QMouseEvent pressEv(QEvent::MouseButtonPress, QPointF(10, 10), QPointF(10, 10),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(inputEdit, &pressEv);
+    QTRY_VERIFY(inputEdit->hasFocus());
   }
 
   void hover_cancels_fade_immediately_when_cursor_started_outside() {
