@@ -23,17 +23,23 @@ public:
   QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
 
   void setMaxMessages(int maxMessages);
-  void applyWelcome(const QString &roomName, const WelcomeFrame &w, qint64 localNowMs);
+  // Returns true if the welcome represents a new/reset session or contains unseen events.
+  bool applyWelcome(const QString &roomName,
+                    const WelcomeFrame &w,
+                    qint64 localNowMs,
+                    bool isReconnect = false);
   void appendEvent(const ChatEvent &ev);
   void appendSystemNotice(const QString &text, qint64 localNowMs);
 
   QString assignedName() const { return you_; }
   QStringList members() const { return members_; }
+  qint64 lastSeenEventId() const { return lastSeenEventId_; }
 
 private:
   void pushTrimmed(const ChatEvent &ev);
 
   int maxMessages_ = 500;
+  qint64 lastSeenEventId_ = 0;
   QString you_;
   QStringList members_;
   std::deque<ChatEvent> items_;

@@ -217,14 +217,19 @@ int main(int argc, char *argv[]) {
   openchat::TrayController tray(configPath);
 
   QObject::connect(&client, &openchat::ChatClient::welcomeReceived, &model,
-                   [&model, &cfg](const openchat::WelcomeFrame &w) {
+                   [&model, &cfg, &overlay](const openchat::WelcomeFrame &w, bool isReconnect) {
                      openchat::logMsg(QStringLiteral("msg"),
-                                      QStringLiteral("WELCOME room=%1 you=%2 created=%3 members=%4 log=%5")
+                                      QStringLiteral("WELCOME room=%1 you=%2 created=%3 reconnect=%4 members=%5 log=%6")
                                           .arg(cfg.room, w.you)
                                           .arg(w.created)
+                                          .arg(isReconnect)
                                           .arg(w.members.size())
                                           .arg(w.log.size()));
-                     model.applyWelcome(cfg.room, w, QDateTime::currentMSecsSinceEpoch());
+                     const bool hasActivity =
+                         model.applyWelcome(cfg.room, w, QDateTime::currentMSecsSinceEpoch(), isReconnect);
+                     if (isReconnect && hasActivity) {
+                       overlay.onIncomingEvent();
+                     }
                    });
   QObject::connect(&client, &openchat::ChatClient::eventReceived, &model,
                    [&model, &overlay](const openchat::ChatEvent &ev) {

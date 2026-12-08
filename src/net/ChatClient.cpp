@@ -31,12 +31,14 @@ void ChatClient::start(const Config &cfg) {
   }
   cfg_ = cfg;
   stopping_ = false;
+  hasJoinedCurrentSession_ = false;
   policy_.reset();
   openSocket();
 }
 
 void ChatClient::stop() {
   stopping_ = true;
+  hasJoinedCurrentSession_ = false;
   watchdogTimer_.stop();
   reconnectTimer_.stop();
   if (ws_.state() != QAbstractSocket::UnconnectedState) {
@@ -53,6 +55,7 @@ void ChatClient::reconnectNow() {
     ws_.abort();
   }
   stopping_ = false;
+  hasJoinedCurrentSession_ = false;
   policy_.reset();
   openSocket();
 }
@@ -100,9 +103,11 @@ void ChatClient::onTextMessage(const QString &raw) {
   }
 
   if (auto *w = std::get_if<WelcomeFrame>(&*parsed)) {
+    const bool isReconnect = hasJoinedCurrentSession_;
+    hasJoinedCurrentSession_ = true;
     policy_.reset();
     setStatus(Status::Connected, QStringLiteral("%1 (%2)").arg(cfg_.room, w->you));
-    emit welcomeReceived(*w);
+    emit welcomeReceived(*w, isReconnect);
     return;
   }
   if (auto *e = std::get_if<EventFrame>(&*parsed)) {
@@ -134,6 +139,10 @@ void ChatClient::onDisconnected() {
   if (stopping_) return;
 
   const int code = static_cast<int>(ws_.closeCode());
+  logMsg(QStringLiteral("net"),
+         QStringLiteral("disconnected closeCode=%1 reason=%2 error=%3")
+             .arg(code)
+             .arg(ws_.closeReason(), ws_.errorString()));
   if (ReconnectPolicy::classifyClose(code) == DisconnectAction::StopFatal) {
     QString msg = lastErrorCode_.isEmpty()
         ? (code == CloseCode::Replaced ? QStringLiteral("Disconnected: replaced by another session")

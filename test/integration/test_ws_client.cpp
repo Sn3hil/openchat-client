@@ -63,6 +63,7 @@ private slots:
     QSignalSpy eventSpy(&client, &ChatClient::eventReceived);
     client.start(cfg);
     QTRY_COMPARE(welcomeSpy.count(), 1);
+    QCOMPARE(welcomeSpy.at(0).at(1).toBool(), false);
     QVERIFY(!seenClientId.isEmpty());
     QCOMPARE(client.status(), ChatClient::Status::Connected);
 
@@ -75,6 +76,14 @@ private slots:
     QVERIFY(serverSock != nullptr);
     serverSock->sendTextMessage(QStringLiteral(R"({"t":"ping"})"));
     QTRY_VERIFY(seenPong);
+
+    // Simulate transient tunnel drop (1001) -> auto-reconnect emits isReconnect=true with same clientId
+    const QString initialCid = seenClientId;
+    seenClientId.clear();
+    serverSock->close(QWebSocketProtocol::CloseCodeGoingAway, QStringLiteral("edge_reset"));
+    QTRY_COMPARE_WITH_TIMEOUT(welcomeSpy.count(), 2, 3000);
+    QCOMPARE(welcomeSpy.at(1).at(1).toBool(), true);
+    QCOMPARE(seenClientId, initialCid);
 
     // Bad password (4002) -> FatalError without auto-reconnect
     cfg.password = QStringLiteral("bad");

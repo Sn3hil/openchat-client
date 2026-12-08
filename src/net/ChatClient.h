@@ -26,7 +26,7 @@ public:
 
 signals:
   void statusChanged(Status status, const QString &detail);
-  void welcomeReceived(const WelcomeFrame &w);
+  void welcomeReceived(const WelcomeFrame &w, bool isReconnect);
   void eventReceived(const ChatEvent &ev);
   void softErrorReceived(const QString &message);
   void fatalErrorReceived(const QString &message);
@@ -52,6 +52,7 @@ private:
   QString lastErrorCode_;
   bool stopping_ = false;
   bool saw429_ = false;
+  bool hasJoinedCurrentSession_ = false;
   Status status_ = Status::Disconnected;
 };
 

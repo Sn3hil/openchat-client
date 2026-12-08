@@ -49,7 +49,20 @@ void SessionModel::setMaxMessages(int maxMessages) {
   }
 }
 
-void SessionModel::applyWelcome(const QString &roomName, const WelcomeFrame &w, qint64 localNowMs) {
+bool SessionModel::applyWelcome(const QString &roomName,
+                                const WelcomeFrame &w,
+                                qint64 localNowMs,
+                                bool isReconnect) {
+  const qint64 prevSeenId = lastSeenEventId_;
+  qint64 maxLogId = 0;
+  for (const auto &ev : w.log) {
+    maxLogId = std::max(maxLogId, ev.id);
+  }
+
+  const bool roomRecreated = w.created || (isReconnect && maxLogId < prevSeenId);
+  const bool quietSameSession = isReconnect && !roomRecreated;
+  const bool hasUnseen = roomRecreated || (maxLogId > prevSeenId);
+
   beginResetModel();
   items_.clear();
   you_ = w.you;
@@ -60,17 +73,26 @@ void SessionModel::applyWelcome(const QString &roomName, const WelcomeFrame &w, 
       items_.pop_front();
     }
   }
-  const QString note = w.created
-      ? QStringLiteral("created room \"%1\" as %2").arg(roomName, w.you)
-      : QStringLiteral("joined \"%1\" as %2 (%3 online)").arg(roomName, w.you).arg(w.members.size());
-  items_.push_back({0, localNowMs, QStringLiteral("system"), QString(), note});
-  if (static_cast<int>(items_.size()) > maxMessages_) {
-    items_.pop_front();
+  lastSeenEventId_ = maxLogId;
+
+  if (!quietSameSession) {
+    const QString note = w.created
+        ? QStringLiteral("created room \"%1\" as %2").arg(roomName, w.you)
+        : QStringLiteral("joined \"%1\" as %2 (%3 online)").arg(roomName, w.you).arg(w.members.size());
+    items_.push_back({0, localNowMs, QStringLiteral("system"), QString(), note});
+    if (static_cast<int>(items_.size()) > maxMessages_) {
+      items_.pop_front();
+    }
   }
   endResetModel();
+
+  return !isReconnect || hasUnseen;
 }
 
 void SessionModel::appendEvent(const ChatEvent &ev) {
+  if (ev.id > lastSeenEventId_) {
+    lastSeenEventId_ = ev.id;
+  }
   if (ev.kind == QLatin1String("join") && !members_.contains(ev.from)) {
     members_.push_back(ev.from);
   }
