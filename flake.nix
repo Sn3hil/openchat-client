@@ -34,6 +34,11 @@
 
           cmakeFlags = [ "-DBUILD_TESTING=ON" ];
 
+          qtWrapperArgs = [
+            "--unset" "QT_QPA_PLATFORMTHEME"
+            "--unset" "QT_STYLE_OVERRIDE"
+          ];
+
           doCheck = true;
           checkPhase = ''
             runHook preCheck

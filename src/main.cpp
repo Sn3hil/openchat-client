@@ -117,6 +117,13 @@ int main(int argc, char *argv[]) {
 #endif
 #endif
 
+#ifdef Q_OS_LINUX
+  // Ignore host qt5ct/qt6ct/style overrides (e.g. kvantum built against another Qt patch release);
+  // Settings uses Fusion + custom QSS and the overlay renders directly via QPainter.
+  qunsetenv("QT_QPA_PLATFORMTHEME");
+  qunsetenv("QT_STYLE_OVERRIDE");
+#endif
+
   QApplication app(argc, argv);
   QCoreApplication::setApplicationName(QStringLiteral("openchat"));
   QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
