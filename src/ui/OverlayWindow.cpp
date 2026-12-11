@@ -2,20 +2,28 @@
 
 #include "MessageDelegate.h"
 #include "core/Log.h"
+#include "core/Protocol.h"
 #include "core/SessionModel.h"
 #include "net/ChatClient.h"
+#include <QAction>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QCursor>
+#include <QDesktopServices>
 #include <QFontMetrics>
 #include <QGraphicsDropShadowEffect>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
 #include <QLinearGradient>
 #include <QListView>
+#include <QMenu>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -125,6 +133,104 @@ private:
   qreal bgOpacity_ = 0.55;
 };
 
+class OverlayInputEdit final : public QLineEdit {
+public:
+  explicit OverlayInputEdit(QWidget *parent = nullptr) : QLineEdit(parent) {
+    setFrame(false);
+    // Allow >1000 UTF-16 code units through QLineEdit so paste handlers can enforce UCS-4
+    // code-point limits cleanly and warn when excess text is truncated.
+    setMaxLength(32767);
+  }
+
+  std::function<void()> onTruncated;
+  std::function<void(bool)> onContextMenuOpenChanged;
+
+  void pasteFromClipboard(QClipboard::Mode mode) {
+    const QClipboard *cb = QGuiApplication::clipboard();
+    if (!cb) return;
+    QString clean = cb->text(mode);
+    if (clean.isEmpty()) return;
+    clean.replace(QStringLiteral("\r\n"), QStringLiteral(" "));
+    clean.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    clean.replace(QLatin1Char('\n'), QLatin1Char(' '));
+
+    const int availCp = availableCodePoints();
+    bool truncated = false;
+    const QString toInsert = truncateToCodePoints(clean, availCp, &truncated);
+    if (!toInsert.isEmpty() || selectionLength() > 0) {
+      insert(toInsert);
+    }
+    if (truncated && onTruncated) {
+      onTruncated();
+    }
+  }
+
+protected:
+  void keyPressEvent(QKeyEvent *e) override {
+    if (e->matches(QKeySequence::Paste)) {
+      pasteFromClipboard(QClipboard::Clipboard);
+      e->accept();
+      return;
+    }
+    const bool hasShortcutMod =
+        (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
+    const QString keyText = e->text();
+    const bool isPrintableInsert = !hasShortcutMod && !keyText.isEmpty() &&
+        keyText.at(0).unicode() >= 0x20 && keyText.at(0).unicode() != 0x7f;
+    if (isPrintableInsert) {
+      const int availCp = availableCodePoints();
+      if (availCp <= 0 || countCodePoints(keyText) > availCp) {
+        e->accept();
+        return;
+      }
+    }
+    QLineEdit::keyPressEvent(e);
+  }
+
+  void mouseReleaseEvent(QMouseEvent *e) override {
+    const QClipboard *cb = QGuiApplication::clipboard();
+    if (e->button() == Qt::MiddleButton && cb && cb->supportsSelection()) {
+      const int pos = cursorPositionAt(e->position().toPoint());
+      if (pos >= 0) {
+        setCursorPosition(pos);
+      }
+      pasteFromClipboard(QClipboard::Selection);
+      e->accept();
+      return;
+    }
+    QLineEdit::mouseReleaseEvent(e);
+  }
+
+  void contextMenuEvent(QContextMenuEvent *e) override {
+    QMenu *menu = createStandardContextMenu();
+    if (!menu) return;
+    for (QAction *act : menu->actions()) {
+      QString label = act->text();
+      label.remove(QLatin1Char('&'));
+      if (act->shortcuts().contains(QKeySequence::Paste) ||
+          label.startsWith(QLatin1String("Paste"), Qt::CaseInsensitive)) {
+        act->disconnect();
+        connect(act, &QAction::triggered, this, [this]() { pasteFromClipboard(QClipboard::Clipboard); });
+      }
+    }
+    if (onContextMenuOpenChanged) onContextMenuOpenChanged(true);
+    menu->exec(e->globalPos());
+    delete menu;
+    if (onContextMenuOpenChanged) onContextMenuOpenChanged(false);
+  }
+
+private:
+  int availableCodePoints() const {
+    const QString cur = text();
+    const int selStart = selectionStart();
+    const int selLen = selectionLength();
+    const QString nonSelected = (selStart >= 0 && selLen > 0)
+        ? cur.left(selStart) + cur.mid(selStart + selLen)
+        : cur;
+    return std::max(0, kMaxBodyCodePoints - countCodePoints(nonSelected));
+  }
+};
+
 namespace {
 constexpr qreal kOverlayCornerRadius = 12.0;
 
@@ -176,6 +282,12 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   setAttribute(Qt::WA_ShowWithoutActivating, true);
   setMouseTracking(true);
 
+  linkOpener_ = [](const QUrl &url) {
+    if (url.isValid() && (url.scheme() == QLatin1String("http") || url.scheme() == QLatin1String("https"))) {
+      QDesktopServices::openUrl(url);
+    }
+  };
+
   auto *root = new QVBoxLayout(this);
   root->setContentsMargins(6, 10, 6, 10);
   root->setSpacing(4);
@@ -198,10 +310,10 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   root->addWidget(listView_, 1);
 
   noticeLabel_ = new QLabel(this);
+  noticeLabel_->setObjectName(QStringLiteral("NoticeLabel"));
   noticeLabel_->setTextFormat(Qt::PlainText);
+  noticeLabel_->setWordWrap(true);
   noticeLabel_->setVisible(false);
-  noticeLabel_->setStyleSheet(QStringLiteral(
-      "color: #FCA5A5; background: rgba(127, 29, 29, 180); padding: 3px 8px; border-radius: 4px; font-size: 11px;"));
   root->addWidget(noticeLabel_);
 
   inputBar_ = new QWidget(this);
@@ -217,9 +329,16 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   promptLabel_->setBold(true);
   promptLabel_->setColor(QColor(0x60, 0xA5, 0xFA));
 
-  inputEdit_ = new QLineEdit(inputBar_);
-  inputEdit_->setFrame(false);
-  inputEdit_->setMaxLength(kMaxBodyCodePoints * 2); // UTF-16 safety cap; UCS-4 check enforced on send
+  inputEdit_ = new OverlayInputEdit(inputBar_);
+  inputEdit_->onTruncated = [this]() {
+    showNotice(QStringLiteral("Input limited to %1 characters; excess pasted text was truncated")
+                   .arg(kMaxBodyCodePoints),
+               true);
+  };
+  inputEdit_->onContextMenuOpenChanged = [this](bool open) {
+    contextMenuOpen_ = open;
+    syncPlatformState(!open);
+  };
   inputShadow_ = new QGraphicsDropShadowEffect(inputEdit_);
   inputShadow_->setBlurRadius(3.0);
   inputShadow_->setOffset(0.0, 1.0);
@@ -255,13 +374,34 @@ OverlayWindow::OverlayWindow(SessionModel *model,
   connect(&fadeTimer_, &QTimer::timeout, this, &OverlayWindow::onFadeTimeout);
   connect(&noticeTimer_, &QTimer::timeout, noticeLabel_, &QWidget::hide);
   connect(inputEdit_, &QLineEdit::returnPressed, this, &OverlayWindow::onReturnPressed);
-  connect(inputEdit_, &QLineEdit::textEdited, this, [this]() { refreshFadeTimer(); });
+  connect(inputEdit_, &QLineEdit::textEdited, this, [this](const QString &text) {
+    refreshFadeTimer();
+    if (enforcingInputLimit_) return;
+    if (countCodePoints(text) > kMaxBodyCodePoints) {
+      enforcingInputLimit_ = true;
+      const int cursor = inputEdit_->cursorPosition();
+      bool truncated = false;
+      const QString clamped = truncateToCodePoints(text, kMaxBodyCodePoints, &truncated);
+      inputEdit_->setText(clamped);
+      inputEdit_->setCursorPosition(std::min(cursor, static_cast<int>(clamped.size())));
+      enforcingInputLimit_ = false;
+      if (truncated) {
+        showNotice(QStringLiteral("Input limited to %1 characters; excess text was truncated")
+                       .arg(kMaxBodyCodePoints),
+                   true);
+      }
+    }
+  });
 
   auto *scrollBar = listView_->verticalScrollBar();
   connect(scrollBar, &QScrollBar::valueChanged, this, [this](int) {
-    if (autoScrolling_) return;
-    auto *bar = listView_->verticalScrollBar();
-    stickToBottom_ = (bar->value() >= bar->maximum() - 4);
+    if (!autoScrolling_) {
+      auto *bar = listView_->verticalScrollBar();
+      stickToBottom_ = (bar->value() >= bar->maximum() - 4);
+    }
+    if (lastViewportMousePos_.x() >= 0 && lastViewportMousePos_.y() >= 0) {
+      updateListHover(lastViewportMousePos_);
+    }
   });
   connect(scrollBar, &QScrollBar::rangeChanged, this, [this](int, int max) {
     if (stickToBottom_ && !autoScrolling_) {
@@ -280,8 +420,12 @@ OverlayWindow::OverlayWindow(SessionModel *model,
     if (first == 0 && model_->rowCount() > 0) {
       listView_->doItemsLayout();
     }
+    if (lastViewportMousePos_.x() >= 0 && lastViewportMousePos_.y() >= 0) {
+      updateListHover(lastViewportMousePos_);
+    }
   });
   connect(model_, &QAbstractItemModel::modelReset, this, [this]() {
+    clearListHover();
     stickToBottom_ = true;
     scrollToBottomDeferred();
   });
@@ -303,6 +447,10 @@ OverlayWindow::~OverlayWindow() {
   }
 }
 
+void OverlayWindow::setLinkOpener(LinkOpener opener) {
+  linkOpener_ = std::move(opener);
+}
+
 void OverlayWindow::applyConfig(const Config &cfg) {
   const OverlayLayout oldLayout = currentLayout();
   const int oldFontSizePt = cfg_.fontSizePt;
@@ -317,6 +465,11 @@ void OverlayWindow::applyConfig(const Config &cfg) {
   delegate_->setFontSizePt(cfg_.fontSizePt);
   delegate_->setBackdrop(bgColor, cfg_.bgOpacity);
   promptLabel_->setBackdrop(bgColor, cfg_.bgOpacity);
+
+  QFont listFont = listView_->font();
+  listFont.setPointSize(cfg_.fontSizePt);
+  listView_->setFont(listFont);
+
   QFont inputFont = inputEdit_->font();
   inputFont.setPointSize(cfg_.fontSizePt);
   inputEdit_->setFont(inputFont);
@@ -515,6 +668,86 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
     return QWidget::eventFilter(watched, event);
   }
   const auto t = event->type();
+  if (watched == listView_->viewport()) {
+    if (t == QEvent::MouseMove) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      lastViewportMousePos_ = me->position().toPoint();
+      updateListHover(lastViewportMousePos_);
+    } else if (t == QEvent::Leave) {
+      lastViewportMousePos_ = QPoint(-1, -1);
+      clearListHover();
+    } else if (t == QEvent::MouseButtonPress) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      if (me->button() == Qt::LeftButton) {
+        const QPoint pos = me->position().toPoint();
+        const QModelIndex idx = listView_->indexAt(pos);
+        pressedCopyRow_ = QPersistentModelIndex();
+        pressedLinkRow_ = QPersistentModelIndex();
+        pressedLinkStart_ = -1;
+        pressedLinkLength_ = 0;
+        pressedLinkUrl_ = QUrl();
+        pressPos_ = pos;
+        if (idx.isValid()) {
+          const QRect itemRect = listView_->visualRect(idx);
+          if (!copyTextForIndex(idx).isEmpty() &&
+              delegate_->copyButtonRect(idx, itemRect).contains(pos)) {
+            pressedCopyRow_ = QPersistentModelIndex(idx);
+            return true;
+          }
+          if (const auto link = delegate_->linkAt(idx, viewOptionForRow(idx), pos)) {
+            pressedLinkRow_ = QPersistentModelIndex(idx);
+            pressedLinkStart_ = link->start;
+            pressedLinkLength_ = link->length;
+            pressedLinkUrl_ = link->url;
+            return true;
+          }
+        }
+      }
+    } else if (t == QEvent::MouseButtonRelease) {
+      auto *me = static_cast<QMouseEvent *>(event);
+      if (me->button() == Qt::LeftButton) {
+        const QPoint pos = me->position().toPoint();
+        const bool withinClick = ((pos - pressPos_).manhattanLength() <= 6);
+        const QModelIndex idx = listView_->indexAt(pos);
+
+        const QPersistentModelIndex copyRow = pressedCopyRow_;
+        const QPersistentModelIndex linkRow = pressedLinkRow_;
+        const int linkStart = pressedLinkStart_;
+        const int linkLen = pressedLinkLength_;
+        const QUrl linkUrl = pressedLinkUrl_;
+
+        pressedCopyRow_ = QPersistentModelIndex();
+        pressedLinkRow_ = QPersistentModelIndex();
+        pressedLinkStart_ = -1;
+        pressedLinkLength_ = 0;
+        pressedLinkUrl_ = QUrl();
+
+        if (withinClick && idx.isValid()) {
+          if (copyRow.isValid() && idx == copyRow &&
+              delegate_->copyButtonRect(idx, listView_->visualRect(idx)).contains(pos)) {
+            const QString text = copyTextForIndex(idx);
+            if (!text.isEmpty()) {
+              copyTextToClipboard(text, QStringLiteral("Message copied"));
+            }
+            return true;
+          }
+          if (linkRow.isValid() && idx == linkRow && linkUrl.isValid()) {
+            if (const auto hit = delegate_->linkAt(idx, viewOptionForRow(idx), pos)) {
+              if (hit->start == linkStart && hit->length == linkLen && hit->url == linkUrl) {
+                openLink(linkUrl);
+                return true;
+              }
+            }
+          }
+        }
+      }
+    } else if (t == QEvent::ContextMenu) {
+      auto *ce = static_cast<QContextMenuEvent *>(event);
+      showMessageContextMenu(ce->pos(), ce->globalPos());
+      return true;
+    }
+  }
+
   if (t == QEvent::Enter) {
     if (watched == this && !platform_->handlesNativeHover()) {
       if (ignoreHoverUntilLeave_) {
@@ -551,6 +784,7 @@ bool OverlayWindow::eventFilter(QObject *watched, QEvent *event) {
                  .arg(QLatin1String(modeName(state_.mode()))));
       ignoreHoverUntilLeave_ = false;
       mapGraceActive_ = false;
+      clearListHover();
       if (state_.hovering() || state_.hoverSuppressed()) {
         state_.onHoverChanged(false);
         syncPlatformState();
@@ -628,11 +862,12 @@ void OverlayWindow::onReturnPressed() {
     scrollToBottomDeferred();
   } else if (!localErr.isEmpty()) {
     logMsg(QStringLiteral("overlay"), QStringLiteral("sendChatMessage failed: %1").arg(localErr));
-    showNotice(localErr);
+    showNotice(localErr, true);
   }
 }
 
 void OverlayWindow::onFadeTimeout() {
+  if (contextMenuOpen_) return;
   logMsg(QStringLiteral("timer"),
          QStringLiteral("FADE TIMER EXPIRED (mode=%1 hovering=%2)")
              .arg(QLatin1String(modeName(state_.mode())))
@@ -642,11 +877,11 @@ void OverlayWindow::onFadeTimeout() {
 }
 
 void OverlayWindow::onSoftError(const QString &message) {
-  showNotice(message);
+  showNotice(message, true);
 }
 
 void OverlayWindow::onFatalError(const QString &message) {
-  showNotice(message);
+  showNotice(message, true);
   onIncomingEvent();
 }
 
@@ -688,6 +923,8 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
       ignoreHoverUntilLeave_ = false;
       awaitingFirstPaint_ = false;
       mapGraceActive_ = false;
+      lastViewportMousePos_ = QPoint(-1, -1);
+      clearListHover();
       showTimer_.invalidate();
     }
   }
@@ -788,7 +1025,7 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
               "QLineEdit { color: rgba(228, 228, 231, 175); background: transparent; border: none; padding: 0px; }"));
   }
 
-  if (out.runFadeTimer) {
+  if (out.runFadeTimer && !contextMenuOpen_) {
     if (!fadeTimer_.isActive() || restartFade) {
       logMsg(QStringLiteral("timer"),
              QStringLiteral("TIMER %1 (%2 ms)")
@@ -810,10 +1047,21 @@ void OverlayWindow::syncPlatformState(bool restartFade, bool forceReposition, bo
   }
 }
 
-void OverlayWindow::showNotice(const QString &text) {
+void OverlayWindow::showNotice(const QString &text, bool isError) {
+  noticeLabel_->setStyleSheet(isError
+      ? QStringLiteral(
+            "color: #FCA5A5; background: rgba(127, 29, 29, 200); padding: 4px 10px;"
+            " border-radius: 6px; font-size: 11px;")
+      : QStringLiteral(
+            "color: #E2E8F0; background: rgba(30, 41, 59, 215);"
+            " border: 1px solid rgba(255, 255, 255, 28);"
+            " padding: 4px 10px; border-radius: 6px; font-size: 11px;"));
   noticeLabel_->setText(text);
   noticeLabel_->setVisible(true);
-  noticeTimer_.start(4000);
+  noticeTimer_.start(isError ? 4000 : 1800);
+  if (stickToBottom_) {
+    scrollToBottomDeferred();
+  }
 }
 
 void OverlayWindow::scrollToBottomNow() {
@@ -837,7 +1085,7 @@ void OverlayWindow::scrollToBottomDeferred() {
 
 void OverlayWindow::refreshFadeTimer() {
   if (previewMode_) return;
-  if (state_.outputs().runFadeTimer) {
+  if (state_.outputs().runFadeTimer && !contextMenuOpen_) {
     fadeTimer_.start(cfg_.fadeTimeoutMs);
   }
 }
@@ -851,8 +1099,144 @@ void OverlayWindow::onPlatformHoverChanged(bool inside) {
          QStringLiteral("platform hover -> %1 mode=%2")
              .arg(inside)
              .arg(QLatin1String(modeName(state_.mode()))));
+  if (!inside) {
+    lastViewportMousePos_ = QPoint(-1, -1);
+    clearListHover();
+  }
   state_.onHoverChanged(inside);
   syncPlatformState();
+}
+
+QStyleOptionViewItem OverlayWindow::viewOptionForRow(const QModelIndex &index) const {
+  QStyleOptionViewItem opt;
+  opt.font = listView_->font();
+  opt.rect = listView_->visualRect(index);
+  opt.widget = listView_;
+  return opt;
+}
+
+void OverlayWindow::updateListHover(const QPoint &viewportPos) {
+  if (previewMode_ || !listView_ || viewportPos.x() < 0 || viewportPos.y() < 0) {
+    clearListHover();
+    return;
+  }
+  const QModelIndex idx = listView_->indexAt(viewportPos);
+  bool overCopy = false;
+  QModelIndex linkRow;
+  int linkStart = -1;
+  int linkLength = 0;
+
+  if (idx.isValid()) {
+    const QRect itemRect = listView_->visualRect(idx);
+    overCopy = !copyTextForIndex(idx).isEmpty() &&
+               delegate_->copyButtonRect(idx, itemRect).contains(viewportPos);
+    if (!overCopy) {
+      if (const auto link = delegate_->linkAt(idx, viewOptionForRow(idx), viewportPos)) {
+        linkRow = idx;
+        linkStart = link->start;
+        linkLength = link->length;
+      }
+    }
+  }
+
+  const QModelIndex oldRow = delegate_->hoveredRow();
+  const QModelIndex oldLinkRow = delegate_->hoveredLinkRow();
+  const bool changed = (oldRow != idx ||
+                        delegate_->isCopyButtonHovered() != overCopy ||
+                        oldLinkRow != linkRow ||
+                        delegate_->hoveredLinkStart() != linkStart ||
+                        delegate_->hoveredLinkLength() != linkLength);
+  if (!changed) return;
+
+  delegate_->setHoverState(idx, overCopy, linkRow, linkStart, linkLength);
+  if (overCopy || linkRow.isValid()) {
+    listView_->viewport()->setCursor(Qt::PointingHandCursor);
+  } else {
+    listView_->viewport()->unsetCursor();
+  }
+
+  if (oldRow.isValid()) listView_->update(oldRow);
+  if (oldLinkRow.isValid() && oldLinkRow != oldRow) listView_->update(oldLinkRow);
+  if (idx.isValid() && idx != oldRow && idx != oldLinkRow) listView_->update(idx);
+}
+
+void OverlayWindow::clearListHover() {
+  if (!delegate_ || !listView_) return;
+  const QModelIndex oldRow = delegate_->hoveredRow();
+  const QModelIndex oldLinkRow = delegate_->hoveredLinkRow();
+  if (!oldRow.isValid() && !oldLinkRow.isValid()) {
+    listView_->viewport()->unsetCursor();
+    return;
+  }
+  delegate_->clearHoverState();
+  listView_->viewport()->unsetCursor();
+  if (oldRow.isValid()) listView_->update(oldRow);
+  if (oldLinkRow.isValid() && oldLinkRow != oldRow) listView_->update(oldLinkRow);
+}
+
+void OverlayWindow::copyTextToClipboard(const QString &text, const QString &noticeText) {
+  if (auto *cb = QGuiApplication::clipboard()) {
+    cb->setText(text, QClipboard::Clipboard);
+  }
+  showNotice(noticeText, false);
+}
+
+void OverlayWindow::openLink(const QUrl &url) {
+  if (!url.isValid()) return;
+  logMsg(QStringLiteral("overlay"), QStringLiteral("opening link: %1").arg(url.toString()));
+  emit linkActivated(url);
+  if (linkOpener_) {
+    linkOpener_(url);
+  }
+}
+
+void OverlayWindow::showMessageContextMenu(const QPoint &viewportPos, const QPoint &globalPos) {
+  if (previewMode_ || !listView_) return;
+  const QModelIndex idx = listView_->indexAt(viewportPos);
+  if (!idx.isValid()) return;
+
+  const QString msgText = copyTextForIndex(idx);
+  if (msgText.isEmpty()) return;
+
+  updateListHover(viewportPos);
+  const auto hitLink = delegate_->linkAt(idx, viewOptionForRow(idx), viewportPos);
+
+  QMenu menu(listView_->viewport());
+  menu.setStyleSheet(QStringLiteral(
+      "QMenu { background-color: #141821; color: #E4E4E7; border: 1px solid rgba(255,255,255,32);"
+      " border-radius: 8px; padding: 4px; font-size: 12px; }"
+      "QMenu::item { padding: 6px 14px; border-radius: 5px; }"
+      "QMenu::item:selected { background-color: rgba(96, 165, 250, 45); color: #F8FAFC; }"
+      "QMenu::separator { height: 1px; background: rgba(255,255,255,22); margin: 4px 8px; }"));
+
+  QAction *copyMsgAct = menu.addAction(QStringLiteral("Copy Message"));
+  QAction *copyLineAct = nullptr;
+  if (idx.data(SessionModel::KindRole).toString() == QLatin1String("msg")) {
+    copyLineAct = menu.addAction(QStringLiteral("Copy with Sender"));
+  }
+  QAction *openLinkAct = nullptr;
+  QAction *copyLinkAct = nullptr;
+  if (hitLink) {
+    menu.addSeparator();
+    openLinkAct = menu.addAction(QStringLiteral("Open Link"));
+    copyLinkAct = menu.addAction(QStringLiteral("Copy Link"));
+  }
+
+  contextMenuOpen_ = true;
+  syncPlatformState();
+  QAction *chosen = menu.exec(globalPos);
+  contextMenuOpen_ = false;
+  syncPlatformState(true);
+
+  if (chosen == copyMsgAct) {
+    copyTextToClipboard(msgText, QStringLiteral("Message copied"));
+  } else if (copyLineAct && chosen == copyLineAct) {
+    copyTextToClipboard(copyFullLineForIndex(idx), QStringLiteral("Message line copied"));
+  } else if (openLinkAct && chosen == openLinkAct && hitLink) {
+    openLink(hitLink->url);
+  } else if (copyLinkAct && chosen == copyLinkAct && hitLink) {
+    copyTextToClipboard(hitLink->url.toString(), QStringLiteral("Link copied"));
+  }
 }
 
 } // namespace openchat

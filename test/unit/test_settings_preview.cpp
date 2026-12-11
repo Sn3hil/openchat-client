@@ -1,3 +1,4 @@
+#include "core/Protocol.h"
 #include "core/SessionModel.h"
 #include "ui/MessageDelegate.h"
 #include "ui/OverlayWindow.h"
@@ -5,12 +6,14 @@
 #include "ui/TrayController.h"
 
 #include <QAction>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QEnterEvent>
 #include <QGuiApplication>
 #include <QImage>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
@@ -24,6 +27,7 @@
 #include <QSpinBox>
 #include <QStyleOptionViewItem>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QWheelEvent>
 #include <QtTest>
 
@@ -614,6 +618,199 @@ private slots:
     QTRY_VERIFY(overlay.isVisible());
     const QPixmap shot = overlay.grab();
     QVERIFY(!shot.isNull());
+  }
+
+  void detects_links_hovers_blue_clicks_and_copies_message_text() {
+    const QString msg = QStringLiteral(
+        "see (https://en.wikipedia.org/wiki/Qt_(software)), www.qt.io! and foo.www.bar");
+    const auto links = detectMessageLinks(msg);
+    QCOMPARE(links.size(), 2);
+    QCOMPARE(msg.mid(links[0].start, links[0].length),
+             QStringLiteral("https://en.wikipedia.org/wiki/Qt_(software)"));
+    QCOMPARE(links[0].url, QUrl(QStringLiteral("https://en.wikipedia.org/wiki/Qt_(software)")));
+    QCOMPARE(msg.mid(links[1].start, links[1].length), QStringLiteral("www.qt.io"));
+    QCOMPARE(links[1].url, QUrl(QStringLiteral("https://www.qt.io")));
+
+    SessionModel model(100);
+    model.appendEvent({1, 1'700'000'000'000LL, QStringLiteral("join"), QStringLiteral("alice"), {}});
+    model.appendEvent({2, 1'700'000'010'000LL, QStringLiteral("msg"), QStringLiteral("alice"), msg});
+
+    QCOMPARE(copyTextForIndex(model.index(0)), QStringLiteral("alice joined"));
+    QCOMPARE(copyTextForIndex(model.index(1)), msg);
+    QVERIFY(copyFullLineForIndex(model.index(1)).contains(QStringLiteral("alice: %1").arg(msg)));
+
+    Config cfg;
+    cfg.widthPercent = 60;
+    cfg.heightPercent = 35;
+    cfg.fontSizePt = 12;
+
+    OverlayWindow overlay(&model, nullptr, cfg);
+    QUrl openedUrl;
+    overlay.setLinkOpener([&](const QUrl &url) { openedUrl = url; });
+    QSignalSpy linkSpy(&overlay, &OverlayWindow::linkActivated);
+
+    overlay.onShow();
+    QTRY_VERIFY(overlay.isVisible());
+
+    auto *listView = overlay.findChild<QListView *>(QStringLiteral("ListView"));
+    auto *noticeLabel = overlay.findChild<QLabel *>(QStringLiteral("NoticeLabel"));
+    QVERIFY(listView != nullptr);
+    QVERIFY(noticeLabel != nullptr);
+    auto *delegate = qobject_cast<MessageDelegate *>(listView->itemDelegate());
+    QVERIFY(delegate != nullptr);
+
+    const QModelIndex msgIdx = model.index(1);
+    QTRY_VERIFY(listView->visualRect(msgIdx).isValid());
+    const QRect itemRect = listView->visualRect(msgIdx);
+
+    auto sendViewportMouse = [&](QEvent::Type type, const QPoint &pt, Qt::MouseButton btn = Qt::NoButton) {
+      const QPointF local(pt);
+      const QPointF global(listView->viewport()->mapToGlobal(pt));
+      QMouseEvent ev(type, local, global, btn, btn == Qt::NoButton ? Qt::NoButton : btn, Qt::NoModifier);
+      QCoreApplication::sendEvent(listView->viewport(), &ev);
+    };
+
+    // Locate pixel inside the first link and verify hover highlights it in delegate state.
+    QPoint firstLinkPt(-1, -1);
+    QPoint secondLinkPt(-1, -1);
+    QPoint nonLinkPt(-1, -1);
+    for (int y = itemRect.top() + 18; y <= itemRect.bottom() - 2; y += 2) {
+      for (int x = itemRect.left() + 14; x <= itemRect.right() - 28; x += 4) {
+        const QPoint pt(x, y);
+        sendViewportMouse(QEvent::MouseMove, pt);
+        if (delegate->hoveredLinkRow() == msgIdx) {
+          if (delegate->hoveredLinkStart() == links[0].start && firstLinkPt.x() < 0) {
+            firstLinkPt = pt;
+          } else if (delegate->hoveredLinkStart() == links[1].start && secondLinkPt.x() < 0) {
+            secondLinkPt = pt;
+          }
+        } else if (nonLinkPt.x() < 0 && !delegate->copyButtonRect(msgIdx, itemRect).contains(pt)) {
+          nonLinkPt = pt;
+        }
+      }
+    }
+    QVERIFY2(firstLinkPt.x() >= 0, "Expected to hit first link inside viewport");
+    QVERIFY2(secondLinkPt.x() >= 0, "Expected to hit second link inside viewport");
+    QVERIFY2(nonLinkPt.x() >= 0, "Expected non-link coordinate inside row");
+
+    // Hovering plain text clears link hover state & cursor.
+    sendViewportMouse(QEvent::MouseMove, nonLinkPt);
+    QVERIFY(!delegate->hoveredLinkRow().isValid());
+    QCOMPARE(delegate->hoveredLinkStart(), -1);
+    QVERIFY(!listView->viewport()->testAttribute(Qt::WA_SetCursor) ||
+            listView->viewport()->cursor().shape() != Qt::PointingHandCursor);
+
+    // Hovering link activates PointingHandCursor and sets hovered link span.
+    sendViewportMouse(QEvent::MouseMove, firstLinkPt);
+    QCOMPARE(delegate->hoveredLinkRow(), msgIdx);
+    QCOMPARE(delegate->hoveredLinkStart(), links[0].start);
+    QCOMPARE(listView->viewport()->cursor().shape(), Qt::PointingHandCursor);
+
+    // Click first link -> opens URL via opener + linkActivated signal.
+    sendViewportMouse(QEvent::MouseButtonPress, firstLinkPt, Qt::LeftButton);
+    sendViewportMouse(QEvent::MouseButtonRelease, firstLinkPt, Qt::LeftButton);
+    QCOMPARE(linkSpy.count(), 1);
+    QCOMPARE(openedUrl, links[0].url);
+
+    // Click second link -> opens https://www.qt.io.
+    sendViewportMouse(QEvent::MouseMove, secondLinkPt);
+    sendViewportMouse(QEvent::MouseButtonPress, secondLinkPt, Qt::LeftButton);
+    sendViewportMouse(QEvent::MouseButtonRelease, secondLinkPt, Qt::LeftButton);
+    QCOMPARE(linkSpy.count(), 2);
+    QCOMPARE(openedUrl, links[1].url);
+
+    // Paint both normal (italic) and hovered (blue italic) states onto image cleanly.
+    const QPixmap shot = overlay.grab();
+    QVERIFY(!shot.isNull());
+
+    // Hover and click copy button -> copies pure message text and shows confirmation notice.
+    const QRect copyRect = delegate->copyButtonRect(msgIdx, itemRect);
+    QVERIFY(copyRect.isValid());
+    auto *cb = QGuiApplication::clipboard();
+    QVERIFY(cb != nullptr);
+    cb->setText(QStringLiteral("stale"));
+    sendViewportMouse(QEvent::MouseMove, copyRect.center());
+    QCOMPARE(delegate->hoveredRow(), msgIdx);
+    QVERIFY(delegate->isCopyButtonHovered());
+    QCOMPARE(listView->viewport()->cursor().shape(), Qt::PointingHandCursor);
+
+    sendViewportMouse(QEvent::MouseButtonPress, copyRect.center(), Qt::LeftButton);
+    sendViewportMouse(QEvent::MouseButtonRelease, copyRect.center(), Qt::LeftButton);
+    QCOMPARE(cb->text(), msg);
+    QVERIFY(noticeLabel->isVisible());
+    QVERIFY(noticeLabel->text().contains(QStringLiteral("copied"), Qt::CaseInsensitive));
+  }
+
+  void input_box_enforces_limit_on_typing_and_truncates_paste_with_warning() {
+    SessionModel model(100);
+    Config cfg;
+    cfg.widthPercent = 60;
+    cfg.heightPercent = 30;
+    cfg.fadeTimeoutMs = 5000;
+
+    OverlayWindow overlay(&model, nullptr, cfg);
+    auto *inputEdit = overlay.findChild<QLineEdit *>(QStringLiteral("InputEdit"));
+    auto *noticeLabel = overlay.findChild<QLabel *>(QStringLiteral("NoticeLabel"));
+    QVERIFY(inputEdit != nullptr);
+    QVERIFY(noticeLabel != nullptr);
+
+    overlay.onShow();
+    QTRY_VERIFY(overlay.isVisible());
+    QTRY_VERIFY(inputEdit->hasFocus());
+
+    // Fill 999 code points (including a 2-UTF-16-unit emoji surrogate pair) + 1 more char.
+    const QString emoji = QStringLiteral("🚀");
+    const QString seed = QString(kMaxBodyCodePoints - 2, QLatin1Char('a')) + emoji;
+    QCOMPARE(countCodePoints(seed), kMaxBodyCodePoints - 1);
+    inputEdit->setText(seed);
+
+    QTest::keyClick(inputEdit, Qt::Key_B);
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints);
+    QVERIFY(inputEdit->text().endsWith(QLatin1Char('b')));
+
+    // Typing past kMaxBodyCodePoints must be blocked cleanly in the input box itself.
+    QTest::keyClick(inputEdit, Qt::Key_C);
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints);
+    QVERIFY(!inputEdit->text().endsWith(QLatin1Char('c')));
+    QVERIFY(!noticeLabel->isVisible());
+
+    // Editing via Backspace still works at the limit, freeing space for one character.
+    QTest::keyClick(inputEdit, Qt::Key_Backspace);
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints - 1);
+    QTest::keyClick(inputEdit, Qt::Key_Z);
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints);
+    QVERIFY(inputEdit->text().endsWith(QLatin1Char('z')));
+
+    // Pasting when partial room remains truncates excess text and shows warning notice.
+    auto *cb = QGuiApplication::clipboard();
+    QVERIFY(cb != nullptr);
+    inputEdit->setText(QString(kMaxBodyCodePoints - 5, QLatin1Char('x')));
+    inputEdit->setCursorPosition(inputEdit->text().size());
+    cb->setText(QStringLiteral("1234567890"), QClipboard::Clipboard);
+    QTest::keyClick(inputEdit, Qt::Key_V, Qt::ControlModifier);
+
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints);
+    QVERIFY(inputEdit->text().endsWith(QStringLiteral("12345")));
+    QVERIFY(noticeLabel->isVisible());
+    QVERIFY(noticeLabel->text().contains(QStringLiteral("truncated"), Qt::CaseInsensitive));
+
+    // Pasting when already at limit keeps text at 1000 chars and warns.
+    noticeLabel->hide();
+    cb->setText(QStringLiteral("extra"), QClipboard::Clipboard);
+    QTest::keyClick(inputEdit, Qt::Key_V, Qt::ControlModifier);
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints);
+    QVERIFY(inputEdit->text().endsWith(QStringLiteral("12345")));
+    QVERIFY(noticeLabel->isVisible());
+    QVERIFY(noticeLabel->text().contains(QStringLiteral("truncated"), Qt::CaseInsensitive));
+
+    // Pasting directly into an empty box above 1000 chars also truncates & warns.
+    noticeLabel->hide();
+    inputEdit->clear();
+    cb->setText(QString(kMaxBodyCodePoints + 250, QLatin1Char('p')), QClipboard::Clipboard);
+    inputEdit->paste();
+    QCOMPARE(countCodePoints(inputEdit->text()), kMaxBodyCodePoints);
+    QVERIFY(noticeLabel->isVisible());
+    QVERIFY(noticeLabel->text().contains(QStringLiteral("truncated"), Qt::CaseInsensitive));
   }
 };
 

@@ -69,7 +69,7 @@ bool ChatClient::sendChatMessage(const QString &body, QString *localError) {
   if (trimmed.isEmpty()) {
     return false;
   }
-  if (trimmed.toUcs4().size() > kMaxBodyCodePoints) {
+  if (countCodePoints(trimmed) > kMaxBodyCodePoints) {
     if (localError) *localError = QStringLiteral("Message exceeds 1000 characters");
     return false;
   }

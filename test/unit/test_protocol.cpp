@@ -124,6 +124,31 @@ private slots:
     }
     QCOMPARE(formatServerError(QStringLiteral("custom_x")), QStringLiteral("Server error: custom_x"));
   }
+
+  void counts_and_truncates_unicode_code_points() {
+    const QString emoji = QStringLiteral("🚀");
+    QCOMPARE(emoji.size(), 2); // UTF-16 surrogate pair
+    QCOMPARE(countCodePoints(emoji), 1);
+
+    const QString mixed = QStringLiteral("ab") + emoji + QStringLiteral("c") + emoji;
+    QCOMPARE(countCodePoints(mixed), 5);
+    QCOMPARE(countCodePoints(mixed), static_cast<int>(mixed.toUcs4().size()));
+
+    bool truncated = true;
+    QCOMPARE(truncateToCodePoints(mixed, 5, &truncated), mixed);
+    QVERIFY(!truncated);
+
+    QCOMPARE(truncateToCodePoints(mixed, 3, &truncated), QStringLiteral("ab") + emoji);
+    QVERIFY(truncated);
+
+    // Ensure truncation before a surrogate pair never leaves a dangling high surrogate.
+    const QString justTwo = truncateToCodePoints(mixed, 2, &truncated);
+    QCOMPARE(justTwo, QStringLiteral("ab"));
+    QVERIFY(truncated);
+
+    QCOMPARE(truncateToCodePoints(mixed, 0, &truncated), QString());
+    QVERIFY(truncated);
+  }
 };
 
 QTEST_MAIN(TestProtocol)
