@@ -3,6 +3,7 @@
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -54,6 +55,9 @@ QString encodePong();
 
 std::optional<ServerFrame> parseServerFrame(const QString &raw);
 QString formatServerError(const QString &code);
+
+int countCodePoints(QStringView text);
+QString truncateToCodePoints(const QString &text, int maxCodePoints, bool *truncated = nullptr);
 
 } // namespace openchat
 

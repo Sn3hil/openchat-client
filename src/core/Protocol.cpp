@@ -113,4 +113,38 @@ QString formatServerError(const QString &code) {
   return QStringLiteral("Server error: %1").arg(code);
 }
 
+int countCodePoints(QStringView text) {
+  int count = 0;
+  for (qsizetype i = 0; i < text.size(); ++i) {
+    if (text[i].isHighSurrogate() && i + 1 < text.size() && text[i + 1].isLowSurrogate()) {
+      ++i;
+    }
+    ++count;
+  }
+  return count;
+}
+
+QString truncateToCodePoints(const QString &text, int maxCodePoints, bool *truncated) {
+  if (maxCodePoints <= 0) {
+    if (truncated) *truncated = !text.isEmpty();
+    return {};
+  }
+  int count = 0;
+  qsizetype cut = 0;
+  while (cut < text.size()) {
+    const qsizetype step =
+        (text[cut].isHighSurrogate() && cut + 1 < text.size() && text[cut + 1].isLowSurrogate())
+            ? 2
+            : 1;
+    if (count + 1 > maxCodePoints) {
+      if (truncated) *truncated = true;
+      return text.left(cut);
+    }
+    ++count;
+    cut += step;
+  }
+  if (truncated) *truncated = false;
+  return text;
+}
+
 } // namespace openchat
